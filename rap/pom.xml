@@ -29,9 +29,17 @@
     <name>Hop GUI (RAP fragment)</name>
 
     <properties>
+        <argLine></argLine>
+        <hop.it.pg.image>postgres:16-alpine</hop.it.pg.image>
+        <hop.it.pg.password></hop.it.pg.password>
+        <hop.it.pg.required>false</hop.it.pg.required>
+        <hop.it.pg.url></hop.it.pg.url>
+        <hop.it.pg.user></hop.it.pg.user>
         <monaco.resources.dir>${project.build.directory}/generated-resources/org/apache/hop/ui/hopgui/monaco</monaco.resources.dir>
         <monaco.version>0.55.1</monaco.version>
+        <postgresql.version>42.7.12</postgresql.version>
         <rap.version>4.7.0</rap.version>
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencies>
@@ -68,6 +76,24 @@
             <artifactId>tomcat-jdbc</artifactId>
             <version>10.1.61</version>
             <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${postgresql.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${testcontainers.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${testcontainers.version}</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
@@ -146,6 +172,30 @@
                                 </resource>
                             </resources>
                         </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <argLine>@{argLine} -Dfile.encoding=${project.build.sourceEncoding} -DHOP_AUDIT_FOLDER=${project.build.directory}/audit</argLine>
+                    <forkCount>${maven-failsafe-plugin.forkCount}</forkCount>
+                    <reuseForks>${maven-failsafe-plugin.reuseForks}</reuseForks>
+                    <systemPropertyVariables>
+                        <hop.it.pg.image>${hop.it.pg.image}</hop.it.pg.image>
+                        <hop.it.pg.password>${hop.it.pg.password}</hop.it.pg.password>
+                        <hop.it.pg.required>${hop.it.pg.required}</hop.it.pg.required>
+                        <hop.it.pg.url>${hop.it.pg.url}</hop.it.pg.url>
+                        <hop.it.pg.user>${hop.it.pg.user}</hop.it.pg.user>
+                    </systemPropertyVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>
