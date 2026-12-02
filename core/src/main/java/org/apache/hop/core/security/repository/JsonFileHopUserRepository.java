@@ -130,6 +130,39 @@ public class JsonFileHopUserRepository implements IHopUserRepository {
   }
 
   @Override
+  public HopUser createUserIfAbsent(HopUser user) {
+    if (user == null || user.getUsername() == null || user.getUsername().isBlank()) {
+      throw new IllegalArgumentException("User and non-blank username are required");
+    }
+    if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()) {
+      throw new IllegalArgumentException("Non-blank password hash is required");
+    }
+    String name = user.getUsername().trim();
+    HopUser newUser =
+        new HopUser(
+            name,
+            user.getPasswordHash(),
+            user.getRoles() != null ? new ArrayList<>(user.getRoles()) : new ArrayList<>());
+    newUser.setEnabled(user.isEnabled());
+
+    synchronized (lock) {
+      for (HopUser existing : users) {
+        if (existing.getUsername() != null && existing.getUsername().equalsIgnoreCase(name)) {
+          throw new DuplicateUserException("Username already exists.");
+        }
+      }
+      users.add(newUser);
+      try {
+        writeToFile();
+      } catch (RuntimeException e) {
+        users.remove(newUser);
+        throw e;
+      }
+      return findByUsername(name).orElse(newUser);
+    }
+  }
+
+  @Override
   public void replaceAllUsers(List<HopUser> newUsers) {
     synchronized (lock) {
       users.clear();

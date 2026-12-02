@@ -37,8 +37,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hop.core.security.HopUser;
 import org.apache.hop.core.security.repository.AppDbException;
+import org.apache.hop.core.security.repository.DuplicateUserException;
 import org.apache.hop.ui.hopgui.security.db.PostgresIntegrationSupport.PostgresBackend;
 import org.apache.hop.ui.hopgui.security.db.PostgresIntegrationSupport.SchemaScope;
 import org.junit.jupiter.api.BeforeAll;
@@ -483,6 +485,99 @@ class JdbcHopUserRepositoryIT {
       return rs.next() && rs.getInt(1) >= 1;
     } catch (SQLException e) {
       return false;
+    }
+  }
+
+  @Test
+  void testCreateUserIfAbsentSuccessCaseInsensitiveDuplicateAndNoOverwrite() throws Exception {
+    try (SchemaScope scope = backend.createIsolatedSchema();
+        AppDbPool pool = scope.newInitializedPool()) {
+      new AppDbSchemaManager(pool).ensureSchemaInitialized();
+      JdbcHopUserRepository repo = new JdbcHopUserRepository(pool);
+
+      HopUser created = repo.createUserIfAbsent(new HopUser("Alice", HASH_1, List.of("operator")));
+      assertEquals("Alice", created.getUsername());
+
+      HopUser conflicting = new HopUser("ALICE", HASH_2, List.of("admin"));
+      conflicting.setEnabled(false);
+      assertThrows(DuplicateUserException.class, () -> repo.createUserIfAbsent(conflicting));
+
+      HopUser persisted = repo.findByUsername("alice").orElseThrow();
+      assertEquals("Alice", persisted.getUsername());
+      assertEquals(HASH_1, persisted.getPasswordHash());
+      assertEquals(List.of("operator"), List.copyOf(persisted.getRoles()));
+      assertTrue(persisted.isEnabled());
+    }
+  }
+
+  @Test
+  void testCreateUserIfAbsentConcurrentDuplicatesStrictlyOneWinner() throws Exception {
+    try (SchemaScope scope = backend.createIsolatedSchema();
+        AppDbPool pool = scope.newInitializedPool()) {
+      new AppDbSchemaManager(pool).ensureSchemaInitialized();
+      JdbcHopUserRepository repo = new JdbcHopUserRepository(pool);
+
+      int threads = 6;
+      CountDownLatch ready = new CountDownLatch(threads);
+      CountDownLatch start = new CountDownLatch(1);
+      AtomicInteger winners = new AtomicInteger();
+      AtomicInteger duplicates = new AtomicInteger();
+      ExecutorService executor = Executors.newFixedThreadPool(threads);
+      try {
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+          final int idx = i;
+          futures.add(
+              executor.submit(
+                  () -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                      throw new AssertionError("Timed out waiting to start race");
+                    }
+                    String candidateUsername = idx % 2 == 0 ? "raceuser" : "RaceUser";
+                    try {
+                      repo.createUserIfAbsent(
+                          new HopUser(candidateUsername, HASH_1 + idx, List.of("user")));
+                      winners.incrementAndGet();
+                    } catch (DuplicateUserException dup) {
+                      duplicates.incrementAndGet();
+                    }
+                    return null;
+                  }));
+        }
+        assertTrue(ready.await(10, TimeUnit.SECONDS));
+        start.countDown();
+        for (Future<?> future : futures) {
+          future.get(15, TimeUnit.SECONDS);
+        }
+      } finally {
+        executor.shutdownNow();
+      }
+
+      assertEquals(1, winners.get());
+      assertEquals(threads - 1, duplicates.get());
+      assertEquals(1, repo.listUsers().size());
+    }
+  }
+
+  @Test
+  void testCreateUserIfAbsentRealSqlFailureNotMisclassifiedAsDuplicate() throws Exception {
+    try (SchemaScope scope = backend.createIsolatedSchema();
+        AppDbPool pool = scope.newInitializedPool()) {
+      new AppDbSchemaManager(pool).ensureSchemaInitialized();
+      JdbcHopUserRepository repo = new JdbcHopUserRepository(pool);
+
+      try (Connection conn = scope.openSchemaConnection();
+          Statement st = conn.createStatement()) {
+        st.execute("DROP TABLE " + scope.qualifiedUsersTable());
+      }
+
+      AppDbException ex =
+          assertThrows(
+              AppDbException.class,
+              () -> repo.createUserIfAbsent(new HopUser("broken", HASH_1, List.of("user"))));
+      assertFalse(ex instanceof DuplicateUserException);
+      PostgresIntegrationSupport.assertThrowableGraphSanitized(ex, backend);
     }
   }
 

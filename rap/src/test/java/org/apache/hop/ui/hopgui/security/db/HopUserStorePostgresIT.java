@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 import org.apache.hop.core.security.HopRole;
@@ -34,6 +36,7 @@ import org.apache.hop.core.security.HopSecurityContext;
 import org.apache.hop.core.security.HopUser;
 import org.apache.hop.core.security.HopUserStore;
 import org.apache.hop.core.security.repository.AppDbException;
+import org.apache.hop.core.security.repository.DuplicateUserException;
 import org.apache.hop.core.security.repository.IHopUserRepository;
 import org.apache.hop.ui.hopgui.security.db.PostgresIntegrationSupport.PostgresBackend;
 import org.apache.hop.ui.hopgui.security.db.PostgresIntegrationSupport.SchemaScope;
@@ -149,6 +152,51 @@ class HopUserStorePostgresIT {
       assertEquals(1, reloadedStore.listUsers().size());
       assertTrue(reloadedStore.authenticate("freshadmin", "S3cretPass!").isPresent());
       assertTrue(reloadedStore.authenticate("Alice", "S3cretPass!").isEmpty());
+    }
+  }
+
+  @Test
+  void testRegisterUserNormalizesEnforcesUserRoleRejectsDuplicatesAndAuthenticates()
+      throws Exception {
+    try (SchemaScope scope = backend.createIsolatedSchema();
+        AppDbPool pool = scope.newInitializedPool()) {
+      new AppDbSchemaManager(pool).ensureSchemaInitialized();
+      IHopUserRepository repo = new JdbcHopUserRepository(pool);
+      HopUserStore store = HopUserStore.getInstance();
+      store.setRepository(repo);
+      store.upsertUser("Admin", "AdminPass9", List.of(HopRole.ADMIN.getId()));
+
+      HopUser registered = store.registerUser("  New.User@Team ", "PassWord6");
+      assertEquals("new.user@team", registered.getUsername());
+      assertEquals(List.of(HopRole.USER.getId()), registered.getRoles());
+      assertTrue(registered.isEnabled());
+
+      // Login succeeds across casings via existing HopUserStore authentication
+      assertTrue(store.authenticate("NEW.USER@TEAM", "PassWord6").isPresent());
+      assertTrue(store.authenticate("new.user@team", "PassWord6").isPresent());
+      assertTrue(store.authenticate("new.user@team", "WrongPass").isEmpty());
+
+      // Duplicate registration against registered user and bootstrap Admin fails without overwrite
+      assertThrows(
+          DuplicateUserException.class, () -> store.registerUser("NEW.USER@TEAM", "OtherPass9"));
+      assertTrue(store.authenticate("new.user@team", "PassWord6").isPresent());
+
+      assertThrows(
+          DuplicateUserException.class, () -> store.registerUser("admin", "NotAdminPass9"));
+      HopUser admin = store.findUser("Admin").orElseThrow();
+      assertEquals("Admin", admin.getUsername());
+      assertEquals(List.of(HopRole.ADMIN.getId()), admin.getRoles());
+      assertTrue(store.authenticate("Admin", "AdminPass9").isPresent());
+
+      // Real SQL failure does not get masked as DuplicateUserException or leak credentials
+      try (Connection conn = scope.openSchemaConnection();
+          Statement st = conn.createStatement()) {
+        st.execute("DROP TABLE " + scope.qualifiedUsersTable());
+      }
+      AppDbException ex =
+          assertThrows(AppDbException.class, () -> store.registerUser("anotheruser", "secret123"));
+      assertFalse(ex instanceof DuplicateUserException);
+      PostgresIntegrationSupport.assertThrowableGraphSanitized(ex, backend);
     }
   }
 }

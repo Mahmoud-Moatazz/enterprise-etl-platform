@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.apache.commons.vfs2.FileObject;
+import org.apache.hop.core.security.repository.AppDbException;
+import org.apache.hop.core.security.repository.DuplicateUserException;
 import org.apache.hop.core.security.repository.IHopUserRepository;
 import org.apache.hop.core.security.repository.JsonFileHopUserRepository;
 import org.apache.hop.core.vfs.HopVfs;
@@ -526,6 +528,150 @@ class HopUserStoreTest {
     }
   }
 
+  @Test
+  void testDefaultCreateUserIfAbsentFailsClosed() {
+    IHopUserRepository minimalRepo =
+        new IHopUserRepository() {
+          @Override
+          public void reload() {}
+
+          @Override
+          public List<HopUser> listUsers() {
+            return List.of();
+          }
+
+          @Override
+          public boolean isEmpty() {
+            return true;
+          }
+
+          @Override
+          public Optional<HopUser> findByUsername(String username) {
+            return Optional.empty();
+          }
+
+          @Override
+          public HopUser saveUser(HopUser user) {
+            return user;
+          }
+
+          @Override
+          public void replaceAllUsers(List<HopUser> users) {}
+
+          @Override
+          public boolean deleteUser(String username) {
+            return false;
+          }
+        };
+
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> minimalRepo.createUserIfAbsent(new HopUser("alice", "hash", List.of("user"))));
+  }
+
+  @Test
+  void testRegisterUserNormalizesUsernameValidatesRulesAndAssignsUserRole() {
+    HopUserStore store = HopUserStore.getInstance();
+
+    // Preserves raw password boundaries while trimming + lowercasing username
+    String rawPasswordWithSpaces = "  p s1  ";
+    HopUser created = store.registerUser("  Alice.Dev_1@corp  ", rawPasswordWithSpaces);
+    assertEquals("alice.dev_1@corp", created.getUsername());
+    assertEquals(List.of(HopRole.USER.getId()), created.getRoles());
+    assertTrue(created.isEnabled());
+    assertTrue(store.authenticate("ALICE.DEV_1@CORP", rawPasswordWithSpaces).isPresent());
+    assertTrue(store.authenticate("alice.dev_1@corp", "p s1").isEmpty());
+
+    // Exact regex allowance (including consecutive dots allowed by ^[a-z0-9][a-z0-9._@-]*$)
+    HopUser dotted = store.registerUser("a..b", "abcdef");
+    assertEquals("a..b", dotted.getUsername());
+
+    // 128-char boundaries
+    String maxUser = "u" + "a".repeat(127);
+    String maxPass = "p".repeat(128);
+    HopUser boundary = store.registerUser(maxUser, maxPass);
+    assertEquals(maxUser, boundary.getUsername());
+    assertTrue(store.authenticate(maxUser, maxPass).isPresent());
+
+    // Invalid usernames
+    for (String badUser :
+        List.of("", "   ", "ab", "u" + "a".repeat(128), "_bad", ".bad", "bad name", "bad/name")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.registerUser(badUser, "validPass"),
+          "Expected rejection for username: " + badUser);
+    }
+    assertThrows(IllegalArgumentException.class, () -> store.registerUser(null, "validPass"));
+
+    // Invalid passwords (null, empty, whitespace, NUL, <6, >128)
+    for (String badPass : List.of("", "      ", "12345", "p".repeat(129), "pass\0word")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.registerUser("validuser", badPass),
+          "Expected rejection for password");
+    }
+    assertThrows(IllegalArgumentException.class, () -> store.registerUser("validuser", null));
+  }
+
+  @Test
+  void testRegisterUserPreservesExistingAndBootstrapAdminAndNeverFallsBackOnDbFailure() {
+    // 1. Seed mixed-case admin via unchanged bootstrap / upsertUser
+    HopUserStore store = HopUserStore.getInstance();
+    store.upsertUser("BootAdmin", "AdminPass1!", List.of(HopRole.ADMIN.getId()));
+
+    // Registering case variants collides and never overwrites admin password or role
+    assertThrows(
+        DuplicateUserException.class, () -> store.registerUser(" bootadmin ", "Hijack123"));
+    HopUser adminStillIntact = store.authenticate("BOOTADMIN", "AdminPass1!").orElseThrow();
+    assertEquals("BootAdmin", adminStillIntact.getUsername());
+    assertEquals(List.of(HopRole.ADMIN.getId()), adminStillIntact.getRoles());
+    assertTrue(store.authenticate("bootadmin", "Hijack123").isEmpty());
+
+    // 2. Delegating via injected repository in DATABASE-like mode propagates AppDbException with no
+    // fallback
+    IHopUserRepository failingDbRepo =
+        new IHopUserRepository() {
+          @Override
+          public void reload() {}
+
+          @Override
+          public List<HopUser> listUsers() {
+            return List.of();
+          }
+
+          @Override
+          public boolean isEmpty() {
+            return true;
+          }
+
+          @Override
+          public Optional<HopUser> findByUsername(String username) {
+            return Optional.empty();
+          }
+
+          @Override
+          public HopUser saveUser(HopUser user) {
+            return user;
+          }
+
+          @Override
+          public HopUser createUserIfAbsent(HopUser user) {
+            throw new AppDbException("Simulated DB down");
+          }
+
+          @Override
+          public void replaceAllUsers(List<HopUser> users) {}
+
+          @Override
+          public boolean deleteUser(String username) {
+            return false;
+          }
+        };
+    HopUserStore dbStore = HopUserStore.initializeWithRepository(failingDbRepo);
+    assertThrows(AppDbException.class, () -> dbStore.registerUser("dbuser1", "secret12"));
+    assertEquals(failingDbRepo, dbStore.getRepository());
+  }
+
   private static IHopUserRepository simpleInMemoryRepo(
       java.util.concurrent.atomic.AtomicInteger reloadCount, HopUser initialUser) {
     List<HopUser> users = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -561,6 +707,17 @@ class HopUserStoreTest {
       @Override
       public HopUser saveUser(HopUser user) {
         users.removeIf(u -> u.getUsername().equalsIgnoreCase(user.getUsername()));
+        users.add(user);
+        return user;
+      }
+
+      @Override
+      public synchronized HopUser createUserIfAbsent(HopUser user) {
+        for (HopUser existing : users) {
+          if (existing.getUsername().equalsIgnoreCase(user.getUsername().trim())) {
+            throw new DuplicateUserException("Username already exists.");
+          }
+        }
         users.add(user);
         return user;
       }

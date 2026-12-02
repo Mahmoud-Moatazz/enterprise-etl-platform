@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
 import org.apache.hop.core.json.HopJson;
 import org.apache.hop.core.security.HopUser;
 import org.apache.hop.core.security.repository.AppDbException;
+import org.apache.hop.core.security.repository.DuplicateUserException;
 import org.apache.hop.core.security.repository.IHopUserRepository;
 
 /**
@@ -230,21 +231,35 @@ public class JdbcHopUserRepository implements IHopUserRepository {
 
   @Override
   public HopUser saveUser(HopUser user) throws AppDbException {
+    return executeSingleUserInsert(user, true);
+  }
+
+  @Override
+  public HopUser createUserIfAbsent(HopUser user) throws AppDbException {
+    return executeSingleUserInsert(user, false);
+  }
+
+  private HopUser executeSingleUserInsert(HopUser user, boolean overwriteOnConflict)
+      throws AppDbException {
     ValidatedUserRow row = validateSingleUser(user);
 
     Connection conn = null;
     try {
       conn = borrowAndVerifyConnection();
       String qualifiedTable = resolveQualifiedUsersTable(conn);
+      String conflictClause =
+          overwriteOnConflict
+              ? "ON CONFLICT ((LOWER(username))) DO UPDATE "
+                  + "SET password_hash = EXCLUDED.password_hash, "
+                  + "    roles = EXCLUDED.roles, "
+                  + "    enabled = EXCLUDED.enabled "
+              : "ON CONFLICT ((LOWER(username))) DO NOTHING ";
       String sql =
           "INSERT INTO "
               + qualifiedTable
               + " (username, password_hash, roles, enabled) "
               + "VALUES (?, ?, ?, ?) "
-              + "ON CONFLICT ((LOWER(username))) DO UPDATE "
-              + "SET password_hash = EXCLUDED.password_hash, "
-              + "    roles = EXCLUDED.roles, "
-              + "    enabled = EXCLUDED.enabled "
+              + conflictClause
               + "RETURNING username, password_hash, roles, enabled";
 
       HopUser persisted;
@@ -259,6 +274,9 @@ public class JdbcHopUserRepository implements IHopUserRepository {
         boolean rsCloseAttempted = false;
         try {
           if (!rs.next()) {
+            if (!overwriteOnConflict) {
+              throw new DuplicateUserException("Username already exists.");
+            }
             throw new AppDbException("PostgreSQL saveUser did not return a persisted user row.");
           }
           persisted = mapRow(rs);
@@ -278,12 +296,27 @@ public class JdbcHopUserRepository implements IHopUserRepository {
       }
       return persisted;
     } catch (SQLException e) {
-      throw createSanitizedSqlException("Failed to save user in PostgreSQL repository", e);
+      if (!overwriteOnConflict && isKnownUsernameUniqueViolation(e)) {
+        throw new DuplicateUserException("Username already exists.");
+      }
+      throw createSanitizedSqlException(
+          overwriteOnConflict
+              ? "Failed to save user in PostgreSQL repository"
+              : "Failed to create user in PostgreSQL repository",
+          e);
+    } catch (DuplicateUserException e) {
+      throw e;
     } catch (AppDbException e) {
       throw e;
     } catch (RuntimeException e) {
-      LOG.warning("Unexpected runtime failure while saving user.");
-      throw new AppDbException("Unexpected error while saving user in PostgreSQL repository.");
+      LOG.warning(
+          overwriteOnConflict
+              ? "Unexpected runtime failure while saving user."
+              : "Unexpected runtime failure while creating user.");
+      throw new AppDbException(
+          overwriteOnConflict
+              ? "Unexpected error while saving user in PostgreSQL repository."
+              : "Unexpected error while creating user in PostgreSQL repository.");
     } finally {
       closeConnectionQuietly(conn);
     }
@@ -663,6 +696,23 @@ public class JdbcHopUserRepository implements IHopUserRepository {
       return rawSqlState;
     }
     return "UNKNOWN";
+  }
+
+  private static boolean isKnownUsernameUniqueViolation(SQLException raw) {
+    SQLException current = raw;
+    while (current != null) {
+      if ("23505".equals(sanitizeSqlState(current.getSQLState()))) {
+        String message = current.getMessage();
+        if (message != null) {
+          String lower = message.toLowerCase(Locale.ROOT);
+          if (lower.contains("idx_hop_users_username_lower") || lower.contains("hop_users_pkey")) {
+            return true;
+          }
+        }
+      }
+      current = current.getNextException();
+    }
+    return false;
   }
 
   private static AppDbException createSanitizedSqlException(String prefix, SQLException raw) {

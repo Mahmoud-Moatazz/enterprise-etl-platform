@@ -72,6 +72,20 @@ public interface IHopUserRepository {
   HopUser saveUser(HopUser user);
 
   /**
+   * Atomically create a user only if no account with the same username (case-insensitive) exists.
+   * Existing accounts must never be overwritten.
+   *
+   * @param user the new user entity (with password hash already computed)
+   * @return the newly persisted user entity
+   * @throws DuplicateUserException if a user with the same normalized username already exists
+   * @throws AppDbException if persistence fails due to a storage or database error
+   */
+  default HopUser createUserIfAbsent(HopUser user) {
+    throw new UnsupportedOperationException(
+        "createUserIfAbsent is not supported by " + getClass().getName());
+  }
+
+  /**
    * Atomically replace the entire user collection with the provided list.
    *
    * @param users complete user list to persist

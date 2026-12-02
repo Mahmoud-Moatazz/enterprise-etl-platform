@@ -21,8 +21,10 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.hop.core.Const;
@@ -47,6 +49,14 @@ public final class HopUserStore {
 
   public static final String ENV_ADMIN_USER = "HOP_WEB_ADMIN_USER";
   public static final String ENV_ADMIN_PASSWORD = "HOP_WEB_ADMIN_PASSWORD";
+
+  public static final int REGISTRATION_USERNAME_MIN_LENGTH = 3;
+  public static final int REGISTRATION_USERNAME_MAX_LENGTH = 128;
+  public static final int REGISTRATION_PASSWORD_MIN_LENGTH = 6;
+  public static final int REGISTRATION_PASSWORD_MAX_LENGTH = 128;
+
+  private static final Pattern REGISTRATION_USERNAME_PATTERN =
+      Pattern.compile("^[a-z0-9][a-z0-9._@-]*$");
 
   private static final Object LOCK = new Object();
   private static volatile HopUserStore instance;
@@ -216,6 +226,69 @@ public final class HopUserStore {
       HopUser user = new HopUser(name, hash, roleList);
       user.setEnabled(true);
       return repository.saveUser(user);
+    }
+  }
+
+  /**
+   * Atomically register a new standard {@link HopRole#USER} account if its normalized lowercase
+   * username does not already exist in the active repository. Never overwrites existing users.
+   *
+   * @param username candidate username (trimmed and normalized to lowercase)
+   * @param clearPassword clear-text password (validated unmodified and hashed)
+   * @return the newly persisted user
+   * @throws IllegalArgumentException if username or password violates registration rules
+   * @throws org.apache.hop.core.security.repository.DuplicateUserException if username already
+   *     exists
+   */
+  public HopUser registerUser(String username, String clearPassword) {
+    String normalizedUsername = normalizeAndValidateRegistrationUsername(username);
+    validateRegistrationPassword(clearPassword);
+
+    String hash = PasswordHasher.hash(clearPassword);
+    List<String> roleList = List.of(HopRole.USER.getId());
+
+    synchronized (LOCK) {
+      HopUser user = new HopUser(normalizedUsername, hash, roleList);
+      user.setEnabled(true);
+      return repository.createUserIfAbsent(user);
+    }
+  }
+
+  private static String normalizeAndValidateRegistrationUsername(String username) {
+    if (username == null || username.isBlank()) {
+      throw new IllegalArgumentException("Username is required.");
+    }
+    String normalized = username.trim().toLowerCase(Locale.ROOT);
+    if (normalized.length() < REGISTRATION_USERNAME_MIN_LENGTH
+        || normalized.length() > REGISTRATION_USERNAME_MAX_LENGTH) {
+      throw new IllegalArgumentException(
+          "Username must be between "
+              + REGISTRATION_USERNAME_MIN_LENGTH
+              + " and "
+              + REGISTRATION_USERNAME_MAX_LENGTH
+              + " characters.");
+    }
+    if (!REGISTRATION_USERNAME_PATTERN.matcher(normalized).matches()) {
+      throw new IllegalArgumentException("Username contains invalid characters.");
+    }
+    return normalized;
+  }
+
+  private static void validateRegistrationPassword(String clearPassword) {
+    if (clearPassword == null || clearPassword.isEmpty() || clearPassword.isBlank()) {
+      throw new IllegalArgumentException("Password is required.");
+    }
+    if (clearPassword.indexOf('\0') >= 0) {
+      throw new IllegalArgumentException("Password contains an invalid character.");
+    }
+    if (clearPassword.length() < REGISTRATION_PASSWORD_MIN_LENGTH
+        || clearPassword.length() > REGISTRATION_PASSWORD_MAX_LENGTH) {
+      throw new IllegalArgumentException(
+          "Password must be between "
+              + REGISTRATION_PASSWORD_MIN_LENGTH
+              + " and "
+              + REGISTRATION_PASSWORD_MAX_LENGTH
+              + " characters.");
     }
   }
 

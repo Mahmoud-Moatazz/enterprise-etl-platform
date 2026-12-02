@@ -51,6 +51,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.apache.hop.core.security.HopUser;
 import org.apache.hop.core.security.repository.AppDbException;
+import org.apache.hop.core.security.repository.DuplicateUserException;
 import org.junit.jupiter.api.Test;
 
 class JdbcHopUserRepositoryTest {
@@ -118,6 +119,13 @@ class JdbcHopUserRepositoryTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> repo.saveUser(new HopUser("alice", "   ", List.of("user"))));
+    assertThrows(IllegalArgumentException.class, () -> repo.createUserIfAbsent(null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> repo.createUserIfAbsent(new HopUser("   ", SENSITIVE_HASH, List.of("user"))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> repo.createUserIfAbsent(new HopUser("alice", "   ", List.of("user"))));
     assertThrows(
         IllegalArgumentException.class,
         () -> repo.saveUser(new HopUser("alice", SENSITIVE_HASH, Arrays.asList("admin", null))));
@@ -735,6 +743,80 @@ class JdbcHopUserRepositoryTest {
   // Helpers & Exception-Graph Verification
   // =========================================================================
 
+  @Test
+  void testCreateUserIfAbsentConflictAndConstraintClassification() {
+    FakeRepoEnv env = new FakeRepoEnv("public");
+    JdbcHopUserRepository repo = new JdbcHopUserRepository(mockPoolFor(env));
+
+    HopUser created =
+        repo.createUserIfAbsent(new HopUser("alice", SENSITIVE_HASH, List.of("user")));
+    assertEquals("alice", created.getUsername());
+    assertEquals(SENSITIVE_HASH, created.getPasswordHash());
+
+    // Conflict via empty RETURNING result (case-insensitive)
+    DuplicateUserException conflict =
+        assertThrows(
+            DuplicateUserException.class,
+            () ->
+                repo.createUserIfAbsent(new HopUser("ALICE", "different_hash", List.of("admin"))));
+    assertEquals("Username already exists.", conflict.getMessage());
+    assertEquals(SENSITIVE_HASH, repo.findByUsername("alice").orElseThrow().getPasswordHash());
+
+    // SQLState 23505 on known username constraints -> DuplicateUserException
+    for (String knownConstraint : List.of("idx_hop_users_username_lower", "hop_users_pkey")) {
+      FakeRepoEnv uniqueEnv = new FakeRepoEnv("public");
+      uniqueEnv.insertQueryException =
+          new SQLException(
+              "duplicate key value violates unique constraint \""
+                  + knownConstraint
+                  + "\" "
+                  + SENSITIVE_DRIVER_SECRET,
+              "23505",
+              0);
+      JdbcHopUserRepository uniqueRepo = new JdbcHopUserRepository(mockPoolFor(uniqueEnv));
+      DuplicateUserException dupEx =
+          assertThrows(
+              DuplicateUserException.class,
+              () ->
+                  uniqueRepo.createUserIfAbsent(
+                      new HopUser("bob", SENSITIVE_HASH, List.of("user"))));
+      assertThrowableGraphSanitized(dupEx, SENSITIVE_HASH);
+    }
+
+    // SQLState 23505 on unknown constraint -> base AppDbException (NOT DuplicateUserException)
+    FakeRepoEnv unknownUniqueEnv = new FakeRepoEnv("public");
+    unknownUniqueEnv.insertQueryException =
+        new SQLException(
+            "duplicate key value violates unique constraint \"some_other_unique_constraint\" "
+                + SENSITIVE_DRIVER_SECRET,
+            "23505",
+            0);
+    JdbcHopUserRepository unknownUniqueRepo =
+        new JdbcHopUserRepository(mockPoolFor(unknownUniqueEnv));
+    AppDbException nonUserDup =
+        assertThrows(
+            AppDbException.class,
+            () ->
+                unknownUniqueRepo.createUserIfAbsent(
+                    new HopUser("bob", SENSITIVE_HASH, List.of("user"))));
+    assertFalse(
+        nonUserDup instanceof DuplicateUserException,
+        "Unknown constraint 23505 must not be misclassified as DuplicateUserException");
+    assertThrowableGraphSanitized(nonUserDup, SENSITIVE_HASH);
+
+    // Other SQL failures (08006 / 42P01) -> base AppDbException
+    FakeRepoEnv connFailEnv = new FakeRepoEnv("public");
+    connFailEnv.insertQueryException = chainedSqlException("08006", 77, SENSITIVE_DRIVER_SECRET);
+    AppDbException dbEx =
+        assertThrows(
+            AppDbException.class,
+            () ->
+                new JdbcHopUserRepository(mockPoolFor(connFailEnv))
+                    .createUserIfAbsent(new HopUser("bob", SENSITIVE_HASH, List.of("user"))));
+    assertFalse(dbEx instanceof DuplicateUserException);
+    assertThrowableGraphSanitized(dbEx, SENSITIVE_HASH);
+  }
+
   private static void assignStageException(FakeRepoEnv env, String stage, SQLException ex) {
     switch (stage) {
       case "lock" -> env.lockException = ex;
@@ -837,6 +919,7 @@ class JdbcHopUserRepositoryTest {
     SQLException setAutoCommitFalseException;
     SQLException lockException;
     SQLException deleteException;
+    SQLException insertQueryException;
     SQLException batchInsertException;
     SQLException commitException;
     RuntimeException commitRuntimeException;
@@ -1072,7 +1155,7 @@ class JdbcHopUserRepositoryTest {
               });
     }
 
-    private ResultSet handleQuery(String sql, List<Object> params) {
+    private ResultSet handleQuery(String sql, List<Object> params) throws SQLException {
       if ("SELECT pg_catalog.current_schema()".equals(sql)) {
         return singleScalarResultSet(currentSchema);
       }
@@ -1083,12 +1166,24 @@ class JdbcHopUserRepositoryTest {
         return singleScalarResultSet(1);
       }
       if (sql.startsWith("INSERT INTO") && sql.contains("ON CONFLICT ((LOWER(username)))")) {
+        if (insertQueryException != null) {
+          throw insertQueryException;
+        }
         String incomingUsername = (String) params.get(0);
         String hash = (String) params.get(1);
         String rolesJson = (String) params.get(2);
         boolean enabled = (Boolean) params.get(3);
 
         String existingKey = findKeyLower(incomingUsername.toLowerCase(Locale.ROOT));
+        if (sql.contains("DO NOTHING")) {
+          if (existingKey != null) {
+            return rowsResultSet(List.of());
+          }
+          StoredRow row = new StoredRow(incomingUsername, hash, rolesJson, enabled);
+          storedRows.put(incomingUsername, row);
+          return rowsResultSet(List.of(row));
+        }
+
         String storedUsername =
             (existingKey != null) ? storedRows.get(existingKey).username : incomingUsername;
         String mapKey = (existingKey != null) ? existingKey : storedUsername;

@@ -32,7 +32,9 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hop.core.security.HopUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -277,5 +279,113 @@ class JsonFileHopUserRepositoryTest {
     JsonFileHopUserRepository freshRepo =
         new JsonFileHopUserRepository(usersFile.toAbsolutePath().toString());
     assertEquals(threadCount, freshRepo.listUsers().size());
+  }
+
+  @Test
+  void testCreateUserIfAbsentSuccessAndRejectsDuplicatesWithoutOverwrite() {
+    HopUser initial = new HopUser("Alice", "hash_original", List.of("admin"));
+    initial.setEnabled(false);
+
+    HopUser created = repository.createUserIfAbsent(initial);
+    assertEquals("Alice", created.getUsername());
+    assertEquals("hash_original", created.getPasswordHash());
+    assertFalse(created.isEnabled());
+
+    for (String variant : List.of("Alice", "alice", "ALICE", "  aLiCe  ")) {
+      HopUser collision = new HopUser(variant, "hash_attacker", List.of("user"));
+      collision.setEnabled(true);
+      assertThrows(DuplicateUserException.class, () -> repository.createUserIfAbsent(collision));
+    }
+
+    assertEquals(1, repository.listUsers().size());
+    HopUser stored = repository.findByUsername("alice").orElseThrow();
+    assertEquals("Alice", stored.getUsername());
+    assertEquals("hash_original", stored.getPasswordHash());
+    assertEquals(List.of("admin"), stored.getRoles());
+    assertFalse(stored.isEnabled());
+
+    // Reload from disk confirms existing record untouched
+    JsonFileHopUserRepository diskRepo =
+        new JsonFileHopUserRepository(usersFile.toAbsolutePath().toString());
+    HopUser fromDisk = diskRepo.findByUsername("alice").orElseThrow();
+    assertEquals("hash_original", fromDisk.getPasswordHash());
+    assertFalse(fromDisk.isEnabled());
+  }
+
+  @Test
+  void testCreateUserIfAbsentConcurrentDuplicatesStrictlyOneSucceeds() throws Exception {
+    int threads = 8;
+    ExecutorService executor = Executors.newFixedThreadPool(threads);
+    CountDownLatch startGate = new CountDownLatch(1);
+    List<Future<String>> futures = new ArrayList<>();
+    AtomicInteger successCount = new AtomicInteger();
+    AtomicInteger duplicateCount = new AtomicInteger();
+
+    for (int i = 0; i < threads; i++) {
+      final int idx = i;
+      String casing = (idx % 2 == 0) ? "RaceUser" : "  raceuser  ";
+      String hash = "hash_winner_" + idx;
+      futures.add(
+          executor.submit(
+              () -> {
+                startGate.await();
+                try {
+                  HopUser u =
+                      repository.createUserIfAbsent(new HopUser(casing, hash, List.of("user")));
+                  successCount.incrementAndGet();
+                  return u.getPasswordHash();
+                } catch (DuplicateUserException e) {
+                  duplicateCount.incrementAndGet();
+                  return null;
+                }
+              }));
+    }
+
+    startGate.countDown();
+    String winnerHash = null;
+    for (Future<String> f : futures) {
+      String res = f.get(10, TimeUnit.SECONDS);
+      if (res != null) {
+        winnerHash = res;
+      }
+    }
+    executor.shutdown();
+    assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+
+    assertEquals(1, successCount.get());
+    assertEquals(threads - 1, duplicateCount.get());
+    assertEquals(1, repository.listUsers().size());
+    assertEquals(winnerHash, repository.findByUsername("raceuser").orElseThrow().getPasswordHash());
+  }
+
+  @Test
+  void testCreateUserIfAbsentValidationAndFailedWritePreservesInMemoryState() throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> repository.createUserIfAbsent(null));
+    assertThrows(
+        IllegalArgumentException.class, () -> repository.createUserIfAbsent(new HopUser()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> repository.createUserIfAbsent(new HopUser("   ", "hash", List.of("user"))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> repository.createUserIfAbsent(new HopUser("alice", "   ", List.of("user"))));
+
+    // Point a repo at a path whose parent is a regular file so writeToFile() fails
+    // deterministically
+    Path blockingFile = tempDir.resolve("not-a-directory");
+    Files.writeString(blockingFile, "occupied");
+    Path impossibleUsersPath = blockingFile.resolve("users.json");
+    JsonFileHopUserRepository unwritableRepo =
+        new JsonFileHopUserRepository(impossibleUsersPath.toAbsolutePath().toString());
+    assertTrue(unwritableRepo.isEmpty());
+
+    assertThrows(
+        AppDbException.class,
+        () ->
+            unwritableRepo.createUserIfAbsent(new HopUser("ghost", "hash_ghost", List.of("user"))));
+    assertTrue(
+        unwritableRepo.isEmpty(),
+        "Failed JSON persistence must not leave an unpersisted user in memory");
+    assertTrue(unwritableRepo.findByUsername("ghost").isEmpty());
   }
 }
