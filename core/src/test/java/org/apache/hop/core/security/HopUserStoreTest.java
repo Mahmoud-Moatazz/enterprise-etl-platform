@@ -396,4 +396,188 @@ class HopUserStoreTest {
     }
     assertEquals(corruptedContent, remainingContent);
   }
+
+  @Test
+  void testInitializeWithRepositoryIgnoresMissingCorruptAndZeroByteUsersJson() throws Exception {
+    for (String scenario : List.of("missing", "corrupt", "zero-byte")) {
+      HopUserStore.reset();
+      deleteStoreFileSilently();
+      String usersJsonPath = HopUserStore.getUsersFilePath();
+      FileObject fileObject = HopVfs.getFileObject(usersJsonPath);
+      if ("corrupt".equals(scenario) || "zero-byte".equals(scenario)) {
+        FileObject parent = fileObject.getParent();
+        if (parent != null && !parent.exists()) {
+          parent.createFolder();
+        }
+        try (OutputStream out = HopVfs.getOutputStream(usersJsonPath, false)) {
+          if ("corrupt".equals(scenario)) {
+            out.write("{not valid json".getBytes(StandardCharsets.UTF_8));
+          }
+        }
+      }
+
+      java.util.concurrent.atomic.AtomicInteger reloadCount =
+          new java.util.concurrent.atomic.AtomicInteger();
+      IHopUserRepository customRepo =
+          simpleInMemoryRepo(reloadCount, new HopUser("dbadmin", "hash", List.of("admin")));
+
+      HopUserStore store = HopUserStore.initializeWithRepository(customRepo);
+      assertEquals(1, reloadCount.get(), "Scenario " + scenario + " must reload strictly once");
+      assertEquals(customRepo, store.getRepository());
+      assertTrue(store.findUser("dbadmin").isPresent());
+    }
+  }
+
+  @Test
+  void testInitializeWithRepositoryReloadFailureDoesNotPublishOrCorruptExistingStore()
+      throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> HopUserStore.initializeWithRepository(null));
+
+    IHopUserRepository brokenRepo =
+        new IHopUserRepository() {
+          @Override
+          public void reload() {
+            throw new org.apache.hop.core.security.repository.AppDbException("DB unavailable");
+          }
+
+          @Override
+          public List<HopUser> listUsers() {
+            return List.of();
+          }
+
+          @Override
+          public boolean isEmpty() {
+            return true;
+          }
+
+          @Override
+          public Optional<HopUser> findByUsername(String username) {
+            return Optional.empty();
+          }
+
+          @Override
+          public HopUser saveUser(HopUser user) {
+            return user;
+          }
+
+          @Override
+          public void replaceAllUsers(List<HopUser> users) {}
+
+          @Override
+          public boolean deleteUser(String username) {
+            return false;
+          }
+        };
+
+    // 1. When instance is null, reload failure leaves singleton uninitialized
+    assertThrows(
+        org.apache.hop.core.security.repository.AppDbException.class,
+        () -> HopUserStore.initializeWithRepository(brokenRepo));
+    // Verify singleton was not published by creating a clean FILE store afterward
+    HopUserStore fileStore = HopUserStore.getInstance();
+    IHopUserRepository fileRepo = fileStore.getRepository();
+    fileStore.upsertUser("fileadmin", "Secret123!", List.of("admin"));
+
+    // 2. When FILE store already exists, failed switch preserves existing FILE repository
+    assertThrows(
+        org.apache.hop.core.security.repository.AppDbException.class,
+        () -> HopUserStore.initializeWithRepository(brokenRepo));
+    assertEquals(fileRepo, fileStore.getRepository());
+    assertTrue(fileStore.authenticate("fileadmin", "Secret123!").isPresent());
+  }
+
+  @Test
+  void testConcurrentGetInstanceAndInitializeWithRepository() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger reloadCount =
+        new java.util.concurrent.atomic.AtomicInteger();
+    IHopUserRepository dbRepo =
+        simpleInMemoryRepo(reloadCount, new HopUser("dbuser", "hash", List.of("user")));
+
+    java.util.concurrent.CountDownLatch startGate = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService executor =
+        java.util.concurrent.Executors.newFixedThreadPool(4);
+    try {
+      List<java.util.concurrent.Future<HopUserStore>> futures = new ArrayList<>();
+      for (int i = 0; i < 3; i++) {
+        futures.add(
+            executor.submit(
+                () -> {
+                  startGate.await();
+                  return HopUserStore.getInstance();
+                }));
+      }
+      futures.add(
+          executor.submit(
+              () -> {
+                startGate.await();
+                return HopUserStore.initializeWithRepository(dbRepo);
+              }));
+
+      startGate.countDown();
+      HopUserStore reference = futures.get(0).get(10, java.util.concurrent.TimeUnit.SECONDS);
+      for (var future : futures) {
+        assertEquals(reference, future.get(10, java.util.concurrent.TimeUnit.SECONDS));
+      }
+      assertEquals(dbRepo, reference.getRepository());
+      assertEquals(1, reloadCount.get());
+    } finally {
+      executor.shutdownNow();
+      executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+  }
+
+  private static IHopUserRepository simpleInMemoryRepo(
+      java.util.concurrent.atomic.AtomicInteger reloadCount, HopUser initialUser) {
+    List<HopUser> users = new java.util.concurrent.CopyOnWriteArrayList<>();
+    if (initialUser != null) {
+      users.add(initialUser);
+    }
+    return new IHopUserRepository() {
+      @Override
+      public void reload() {
+        reloadCount.incrementAndGet();
+      }
+
+      @Override
+      public List<HopUser> listUsers() {
+        return List.copyOf(users);
+      }
+
+      @Override
+      public boolean isEmpty() {
+        return users.isEmpty();
+      }
+
+      @Override
+      public Optional<HopUser> findByUsername(String username) {
+        if (username == null) {
+          return Optional.empty();
+        }
+        return users.stream()
+            .filter(u -> u.getUsername().equalsIgnoreCase(username.trim()))
+            .findFirst();
+      }
+
+      @Override
+      public HopUser saveUser(HopUser user) {
+        users.removeIf(u -> u.getUsername().equalsIgnoreCase(user.getUsername()));
+        users.add(user);
+        return user;
+      }
+
+      @Override
+      public void replaceAllUsers(List<HopUser> newUsers) {
+        users.clear();
+        if (newUsers != null) {
+          users.addAll(newUsers);
+        }
+      }
+
+      @Override
+      public boolean deleteUser(String username) {
+        return username != null
+            && users.removeIf(u -> u.getUsername().equalsIgnoreCase(username.trim()));
+      }
+    };
+  }
 }

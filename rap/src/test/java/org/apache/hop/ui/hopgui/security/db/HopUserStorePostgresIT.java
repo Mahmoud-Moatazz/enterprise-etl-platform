@@ -28,7 +28,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import org.apache.hop.core.security.HopRole;
-import org.apache.hop.core.security.HopSecurityBootstrap;
+import org.apache.hop.core.security.HopSecurityBootstrapTestSupport;
 import org.apache.hop.core.security.HopSecurityConfig;
 import org.apache.hop.core.security.HopSecurityContext;
 import org.apache.hop.core.security.HopUser;
@@ -65,14 +65,14 @@ class HopUserStorePostgresIT {
     System.setProperty("HOP_CONFIG_FOLDER", tempDir.toAbsolutePath().toString());
     HopUserStore.reset();
     HopSecurityConfig.clearCache();
-    HopSecurityBootstrap.reset();
+    HopSecurityBootstrapTestSupport.resetBootstrap();
   }
 
   @AfterEach
   void restoreGlobalState() {
     HopUserStore.reset();
     HopSecurityConfig.clearCache();
-    HopSecurityBootstrap.reset();
+    HopSecurityBootstrapTestSupport.resetBootstrap();
     if (previousConfigFolder == null) {
       System.clearProperty("HOP_CONFIG_FOLDER");
     } else {

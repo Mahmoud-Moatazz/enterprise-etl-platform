@@ -94,5 +94,14 @@
             <useTransitiveDependencies>false</useTransitiveDependencies>
             <useProjectArtifact>false</useProjectArtifact>
         </dependencySet>
+        <!-- PostgreSQL JDBC driver required at runtime by AppDbPool in DATABASE mode -->
+        <dependencySet>
+            <includes>
+                <include>org.postgresql:postgresql:jar</include>
+            </includes>
+            <outputDirectory>WEB-INF/lib</outputDirectory>
+            <useTransitiveDependencies>false</useTransitiveDependencies>
+            <useProjectArtifact>false</useProjectArtifact>
+        </dependencySet>
     </dependencySets>
 </assembly>

@@ -19,6 +19,7 @@ package org.apache.hop.core.security;
 
 import org.apache.hop.core.logging.LogChannel;
 import org.apache.hop.core.security.oidc.HopOidcClient;
+import org.apache.hop.core.security.repository.AppDbException;
 
 /**
  * One-shot bootstrap for Hop Web security: apply env overrides and ensure BASIC mode has at least
@@ -56,68 +57,110 @@ public final class HopSecurityBootstrap {
   public static final String ENV_OAUTH_ROLE_CLAIM = "HOP_WEB_OAUTH_ROLE_CLAIM";
   public static final String ENV_OAUTH_USERNAME_CLAIM = "HOP_WEB_OAUTH_USERNAME_CLAIM";
 
-  private static volatile boolean ran;
+  private static boolean legacyAttempted;
+  private static boolean succeeded;
 
   private HopSecurityBootstrap() {}
 
-  /** Run bootstrap once per JVM. Safe to call repeatedly. */
+  /** Run bootstrap once per JVM using legacy non-strict error handling. Safe to call repeatedly. */
   public static synchronized void runOnce() {
-    if (ran) {
+    runOnce(false);
+  }
+
+  /**
+   * Execute security bootstrap once.
+   *
+   * <p>When {@code failOnError} is {@code false}, preserves legacy FILE-mode one-attempt semantics.
+   * When {@code failOnError} is {@code true}, propagates failures cleanly as sanitized {@link
+   * AppDbException} without setting {@code succeeded}.
+   *
+   * @param failOnError {@code true} to abort startup on error instead of logging and continuing
+   */
+  public static synchronized void runOnce(boolean failOnError) {
+    if (succeeded) {
       return;
     }
-    ran = true;
+    if (!failOnError && legacyAttempted) {
+      return;
+    }
+    if (!failOnError) {
+      legacyAttempted = true;
+    }
+
     try {
-      HopUserStore.applyEnvironmentModeOverride();
-      applyOauthEnvironmentOverrides();
-      applyServerApiEnvironmentOverride();
-      HopSecurityConfig.clearCache();
-      HopOidcClient.clearDiscoveryCache();
-      HopSecurityConfig config = HopSecurityConfig.load();
-      if (config.getAuthMode() == HopSecurityConfig.AuthMode.BASIC) {
-        boolean allowDefault =
-            isTruthy(System.getenv(ENV_ALLOW_DEFAULT_ADMIN))
-                || isTruthy(System.getProperty(ENV_ALLOW_DEFAULT_ADMIN));
-        boolean seedDemo =
-            isTruthy(System.getenv(ENV_SEED_DEMO_USERS))
-                || isTruthy(System.getProperty(ENV_SEED_DEMO_USERS));
-        HopUserStore store = HopUserStore.getInstance();
-        if (seedDemo) {
-          store.seedDemoUsersIfEmpty();
-        } else {
-          store.bootstrapAdminIfEmpty(allowDefault);
-        }
-        if (store.isEmpty()) {
-          LogChannel.GENERAL.logError(
-              "Hop BASIC auth is enabled but the user store is empty. "
-                  + "Set "
-                  + HopUserStore.ENV_ADMIN_USER
-                  + " and "
-                  + HopUserStore.ENV_ADMIN_PASSWORD
-                  + ", or "
-                  + ENV_ALLOW_DEFAULT_ADMIN
-                  + "=true / "
-                  + ENV_SEED_DEMO_USERS
-                  + "=true for local development.");
-        } else {
-          LogChannel.GENERAL.logBasic(
-              "Hop BASIC auth enabled with {0} user(s)", store.listUsers().size());
-        }
-      } else if (config.getAuthMode() == HopSecurityConfig.AuthMode.OAUTH2) {
-        if (!config.isOauthConfigured()) {
-          LogChannel.GENERAL.logError(
-              "Hop OAUTH2 mode is enabled but issuer/client id are not set. "
-                  + "Configure Configuration → Security or set "
-                  + ENV_OAUTH_ISSUER
-                  + " and "
-                  + ENV_OAUTH_CLIENT_ID
-                  + ".");
-        } else {
-          LogChannel.GENERAL.logBasic(
-              "Hop OAUTH2 / OIDC enabled for issuer ''{0}''", config.getOauthIssuerUrl());
-        }
+      executeBootstrap();
+      succeeded = true;
+    } catch (AppDbException e) {
+      if (failOnError) {
+        throw e;
       }
-    } catch (Exception e) {
       LogChannel.GENERAL.logError("Hop security bootstrap failed", e);
+    } catch (Exception e) {
+      if (failOnError) {
+        safeLogStrictError("Hop security bootstrap failed in strict mode.");
+        throw new AppDbException("Hop security bootstrap failed.");
+      }
+      LogChannel.GENERAL.logError("Hop security bootstrap failed", e);
+    }
+  }
+
+  private static void executeBootstrap() {
+    HopUserStore.applyEnvironmentModeOverride();
+    applyOauthEnvironmentOverrides();
+    applyServerApiEnvironmentOverride();
+    HopSecurityConfig.clearCache();
+    HopOidcClient.clearDiscoveryCache();
+    HopSecurityConfig config = HopSecurityConfig.load();
+    if (config.getAuthMode() == HopSecurityConfig.AuthMode.BASIC) {
+      boolean allowDefault =
+          isTruthy(System.getenv(ENV_ALLOW_DEFAULT_ADMIN))
+              || isTruthy(System.getProperty(ENV_ALLOW_DEFAULT_ADMIN));
+      boolean seedDemo =
+          isTruthy(System.getenv(ENV_SEED_DEMO_USERS))
+              || isTruthy(System.getProperty(ENV_SEED_DEMO_USERS));
+      HopUserStore store = HopUserStore.getInstance();
+      if (seedDemo) {
+        store.seedDemoUsersIfEmpty();
+      } else {
+        store.bootstrapAdminIfEmpty(allowDefault);
+      }
+      if (store.isEmpty()) {
+        LogChannel.GENERAL.logError(
+            "Hop BASIC auth is enabled but the user store is empty. "
+                + "Set "
+                + HopUserStore.ENV_ADMIN_USER
+                + " and "
+                + HopUserStore.ENV_ADMIN_PASSWORD
+                + ", or "
+                + ENV_ALLOW_DEFAULT_ADMIN
+                + "=true / "
+                + ENV_SEED_DEMO_USERS
+                + "=true for local development.");
+      } else {
+        LogChannel.GENERAL.logBasic(
+            "Hop BASIC auth enabled with {0} user(s)", store.listUsers().size());
+      }
+    } else if (config.getAuthMode() == HopSecurityConfig.AuthMode.OAUTH2) {
+      if (!config.isOauthConfigured()) {
+        LogChannel.GENERAL.logError(
+            "Hop OAUTH2 mode is enabled but issuer/client id are not set. "
+                + "Configure Configuration \u2192 Security or set "
+                + ENV_OAUTH_ISSUER
+                + " and "
+                + ENV_OAUTH_CLIENT_ID
+                + ".");
+      } else {
+        LogChannel.GENERAL.logBasic(
+            "Hop OAUTH2 / OIDC enabled for issuer ''{0}''", config.getOauthIssuerUrl());
+      }
+    }
+  }
+
+  private static void safeLogStrictError(String message) {
+    try {
+      LogChannel.GENERAL.logError(message);
+    } catch (Exception ignored) {
+      // Log store may be unavailable in unit tests
     }
   }
 
@@ -190,8 +233,9 @@ public final class HopSecurityBootstrap {
   }
 
   /** Reset for tests. */
-  public static synchronized void reset() {
-    ran = false;
+  static synchronized void reset() {
+    legacyAttempted = false;
+    succeeded = false;
   }
 
   private static String env(String name) {

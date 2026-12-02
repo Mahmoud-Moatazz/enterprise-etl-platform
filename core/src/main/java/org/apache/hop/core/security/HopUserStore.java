@@ -51,7 +51,7 @@ public final class HopUserStore {
   private static final Object LOCK = new Object();
   private static volatile HopUserStore instance;
 
-  private IHopUserRepository repository;
+  private volatile IHopUserRepository repository;
 
   private HopUserStore() {
     this(new JsonFileHopUserRepository());
@@ -74,6 +74,28 @@ public final class HopUserStore {
         HopUserStore store = new HopUserStore();
         store.reload();
         instance = store;
+      }
+      return instance;
+    }
+  }
+
+  /**
+   * Initialize or switch the singleton user store directly to the supplied repository without
+   * constructing or reading a {@link JsonFileHopUserRepository}.
+   *
+   * @param repository active user repository
+   * @return initialized singleton user store
+   */
+  public static HopUserStore initializeWithRepository(IHopUserRepository repository) {
+    if (repository == null) {
+      throw new IllegalArgumentException("repository cannot be null");
+    }
+    synchronized (LOCK) {
+      if (instance == null) {
+        repository.reload();
+        instance = new HopUserStore(repository);
+      } else {
+        instance.setRepository(repository);
       }
       return instance;
     }
