@@ -17,6 +17,7 @@
 
 package org.apache.hop.ui.hopgui.security;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,27 +26,63 @@ import org.junit.jupiter.api.Test;
 class HopLoginPageTest {
 
   @Test
-  void renderIncludesBrandingAndWelcome() {
+  void renderIncludesDataGearBrandingWelcomeAndNoMarketingFooterOrSignup() {
     String html = HopLoginPage.render("", "Welcome to our team portal.", null, "/ui", "alice");
-    assertTrue(html.contains("Apache Hop Web"));
+    assertTrue(html.contains("<title>Data Gear ETL Tool</title>"));
+    assertTrue(html.contains("<h1>Data Gear ETL Tool</h1>"));
     assertTrue(html.contains("Welcome to our team portal."));
     assertTrue(html.contains("name=\"username\""));
     assertTrue(html.contains("value=\"alice\""));
     assertTrue(html.contains("/login/logo.svg"));
     assertTrue(html.contains("/login/login.css"));
+    assertFalse(html.contains("Apache Hop Web"));
+    assertFalse(html.contains("Powered by"));
+    assertFalse(html.contains("hop.apache.org"));
+    assertFalse(html.contains("/register"));
+    assertFalse(html.contains("<div class=\"notice\""));
+  }
+
+  @Test
+  void renderIncludesLogoutNoticeAndLoadingScriptMarkup() throws Exception {
+    String html =
+        HopLoginPage.render("", null, HopLoginPage.LOGOUT_NOTICE_MESSAGE, null, "/ui", null);
+    assertTrue(
+        html.contains("<div class=\"notice\" role=\"status\">You have been signed out.</div>"));
+    assertTrue(html.contains("id=\"hop-login-form\""));
+    assertTrue(html.contains("id=\"login-submit\""));
+    assertTrue(html.contains("class=\"btn-spinner\""));
+    assertTrue(html.contains("Signing in..."));
+    assertTrue(html.contains("pageshow"));
+    assertTrue(html.contains("id=\"login-client-error\""));
+
+    String css = HopLoginPage.loadCss();
+    assertTrue(css.contains(".notice"));
+    assertTrue(css.contains(".btn-spinner"));
+    assertTrue(css.contains(".btn-primary.is-loading"));
   }
 
   @Test
   void escapeAndOpenRedirectBlocked() {
     assertTrue(HopLoginPage.escapeHtml("<x>").contains("&lt;"));
+    String escapedNotice =
+        HopLoginPage.render("", null, "<script>alert(1)</script>", null, "/ui", null);
+    assertFalse(escapedNotice.contains("<script>alert(1)</script>"));
+    assertTrue(escapedNotice.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assertTrue(HopLoginPage.sanitizeRedirect("https://evil.example/", "").endsWith("/ui"));
-    assertTrue(HopLoginPage.sanitizeRedirect("/ui-dark", "").equals("/ui-dark"));
+    assertEquals("/ui-dark", HopLoginPage.sanitizeRedirect("/ui-dark", ""));
   }
 
   @Test
-  void loginAssetPaths() {
+  void loginAssetAndApiPathDetection() {
     assertTrue(HopLoginPage.isLoginAssetPath("/login"));
     assertTrue(HopLoginPage.isLoginAssetPath("/login/login.css"));
     assertFalse(HopLoginPage.isLoginAssetPath("/ui"));
+
+    assertTrue(HopLoginPage.isApiPath("/api/auth/register"));
+    assertTrue(HopLoginPage.isApiPath("/hop/api/v1/plugins"));
+    assertTrue(HopLoginPage.isApiPath("/hop/api/v1/execute/sync"));
+    assertFalse(HopLoginPage.isApiPath("/ui"));
+    assertFalse(HopLoginPage.isApiPath("/hop/status"));
+    assertFalse(HopLoginPage.isApiPath("/login"));
   }
 }

@@ -29,14 +29,19 @@ import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.apache.hop.core.security.CrossSitePolicy;
 import org.apache.hop.core.security.HopSecurityBootstrap;
 import org.apache.hop.core.security.HopSecurityConfig;
 import org.apache.hop.core.security.HopUser;
 import org.apache.hop.core.security.HopUserStore;
+import org.apache.hop.core.security.repository.AppDbException;
 
 /**
  * Hop-managed authentication filter for mode {@link HopSecurityConfig.AuthMode#BASIC}.
@@ -105,14 +110,27 @@ public class HopBasicAuthFilter implements Filter {
         httpResponse.sendRedirect(contextPath + "/ui");
         return;
       }
-      showLoginPage(httpRequest, httpResponse, contextPath, null, null);
+      String notice =
+          "1".equals(httpRequest.getParameter("logout"))
+              ? HopLoginPage.LOGOUT_NOTICE_MESSAGE
+              : null;
+      showLoginPage(
+          httpRequest, httpResponse, contextPath, HttpServletResponse.SC_OK, notice, null, null);
       return;
     }
 
-    HopAuthenticatedPrincipal principal = resolvePrincipal(httpRequest);
+    HopAuthenticatedPrincipal principal;
+    try {
+      principal = resolvePrincipal(httpRequest);
+    } catch (AppDbException e) {
+      LOG.log(Level.WARNING, "Authentication service unavailable while verifying request.");
+      sendServiceUnavailable(httpRequest, httpResponse, path);
+      return;
+    }
+
     if (principal == null) {
-      // Prefer form login for browser navigations; API may still use Basic later via 401
-      if (wantsHtml(httpRequest)) {
+      // Prefer form login for browser navigations; API endpoints always receive 401 challenges.
+      if (!HopLoginPage.isApiPath(path) && wantsHtml(httpRequest)) {
         String redirect =
             path + (httpRequest.getQueryString() != null ? "?" + httpRequest.getQueryString() : "");
         if (redirect.isBlank() || "/".equals(redirect)) {
@@ -145,20 +163,55 @@ public class HopBasicAuthFilter implements Filter {
   private void handleLoginPost(
       HttpServletRequest request, HttpServletResponse response, String contextPath)
       throws IOException {
+    CrossSitePolicy policy = HopSecurityConfig.load().resolveCrossSitePolicy();
+    if (!policy.allows(secFetchSiteValues(request))) {
+      LOG.log(Level.FINE, "Rejected cross-site form login request.");
+      denyForbidden(response, "Cross-site requests are not allowed.");
+      return;
+    }
+
     String username = trim(request.getParameter("username"));
     String password = request.getParameter("password");
     String redirect = request.getParameter("redirect");
 
-    if (username == null || password == null) {
+    if (username == null || username.isEmpty() || password == null || password.isBlank()) {
       showLoginPage(
-          request, response, contextPath, "Please enter username and password.", username);
+          request,
+          response,
+          contextPath,
+          HttpServletResponse.SC_BAD_REQUEST,
+          null,
+          "Please enter username and password.",
+          username);
       return;
     }
 
-    Optional<HopUser> user = HopUserStore.getInstance().authenticate(username, password);
+    Optional<HopUser> user;
+    try {
+      user = HopUserStore.getInstance().authenticate(username, password);
+    } catch (AppDbException e) {
+      LOG.log(Level.WARNING, "Authentication service unavailable during form login.");
+      showLoginPage(
+          request,
+          response,
+          contextPath,
+          HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+          null,
+          "Authentication service is temporarily unavailable. Please try again later.",
+          username);
+      return;
+    }
+
     if (user.isEmpty()) {
       LOG.log(Level.INFO, "Login failed for user ''{0}''", username);
-      showLoginPage(request, response, contextPath, "Invalid username or password.", username);
+      showLoginPage(
+          request,
+          response,
+          contextPath,
+          HttpServletResponse.SC_UNAUTHORIZED,
+          null,
+          "Invalid username or password.",
+          username);
       return;
     }
 
@@ -167,7 +220,12 @@ public class HopBasicAuthFilter implements Filter {
     HopAuthenticatedPrincipal principal =
         new HopAuthenticatedPrincipal(hopUser.getUsername(), roles);
 
-    HttpSession session = request.getSession(true);
+    HttpSession session = request.getSession(false);
+    if (session != null) {
+      request.changeSessionId();
+    } else {
+      session = request.getSession(true);
+    }
     session.setAttribute(SESSION_PRINCIPAL, principal);
     session.removeAttribute(SESSION_FORCE_REAUTH);
     session.removeAttribute(SESSION_REJECT_AUTH);
@@ -181,6 +239,8 @@ public class HopBasicAuthFilter implements Filter {
       HttpServletRequest request,
       HttpServletResponse response,
       String contextPath,
+      int status,
+      String notice,
       String error,
       String usernamePrefill)
       throws IOException {
@@ -188,8 +248,8 @@ public class HopBasicAuthFilter implements Filter {
     String redirect = request.getParameter("redirect");
     String html =
         HopLoginPage.render(
-            contextPath, config.resolveWelcomeMessage(), error, redirect, usernamePrefill);
-    response.setStatus(HttpServletResponse.SC_OK);
+            contextPath, config.resolveWelcomeMessage(), notice, error, redirect, usernamePrefill);
+    response.setStatus(status);
     response.setCharacterEncoding(StandardCharsets.UTF_8.name());
     response.setContentType("text/html; charset=UTF-8");
     response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -290,6 +350,49 @@ public class HopBasicAuthFilter implements Filter {
     response.setCharacterEncoding(StandardCharsets.UTF_8.name());
     response.setContentType("text/plain; charset=UTF-8");
     response.getWriter().write("Authentication required");
+  }
+
+  private static void denyForbidden(HttpServletResponse response, String message)
+      throws IOException {
+    if (response.isCommitted()) {
+      return;
+    }
+    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+    response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+    response.setContentType("text/plain; charset=UTF-8");
+    response.setHeader("Cache-Control", "no-store");
+    response.getWriter().write(message);
+  }
+
+  private static void sendServiceUnavailable(
+      HttpServletRequest request, HttpServletResponse response, String path) throws IOException {
+    if (response.isCommitted()) {
+      return;
+    }
+    response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+    response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+    response.setHeader("Cache-Control", "no-store");
+    String accept = request.getHeader("Accept");
+    if (HopLoginPage.isApiPath(path) || (accept != null && accept.contains("application/json"))) {
+      response.setContentType("application/json; charset=UTF-8");
+      response
+          .getWriter()
+          .write(
+              "{\"error\":\"Authentication service is temporarily unavailable. Please try again later.\"}");
+    } else {
+      response.setContentType("text/plain; charset=UTF-8");
+      response
+          .getWriter()
+          .write("Authentication service is temporarily unavailable. Please try again later.");
+    }
+  }
+
+  private static List<String> secFetchSiteValues(HttpServletRequest request) {
+    Enumeration<String> headers = request.getHeaders("Sec-Fetch-Site");
+    if (headers == null) {
+      return List.of();
+    }
+    return Collections.list(headers);
   }
 
   private static boolean wantsHtml(HttpServletRequest request) {

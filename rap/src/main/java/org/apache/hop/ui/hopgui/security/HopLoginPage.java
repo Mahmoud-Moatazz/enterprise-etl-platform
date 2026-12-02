@@ -30,6 +30,9 @@ public final class HopLoginPage {
   public static final String PATH_LOGIN_CSS = "/login/login.css";
   public static final String PATH_LOGIN_LOGO = "/login/logo.svg";
 
+  public static final String APP_TITLE = "Data Gear ETL Tool";
+  public static final String LOGOUT_NOTICE_MESSAGE = "You have been signed out.";
+
   private HopLoginPage() {}
 
   /**
@@ -48,8 +51,37 @@ public final class HopLoginPage {
       String errorMessage,
       String redirectPath,
       String usernamePrefill) {
+    return render(contextPath, welcomeMessage, null, errorMessage, redirectPath, usernamePrefill);
+  }
+
+  /**
+   * Build the login page HTML with an optional neutral informational notice (e.g. sign-out
+   * confirmation).
+   *
+   * @param contextPath servlet context path (may be empty or start with /)
+   * @param welcomeMessage message under the title
+   * @param noticeMessage optional informational message (null if none)
+   * @param errorMessage optional error (null if none)
+   * @param redirectPath relative path after login (e.g. /ui)
+   * @param usernamePrefill optional username to re-fill after error
+   * @return HTML document
+   */
+  public static String render(
+      String contextPath,
+      String welcomeMessage,
+      String noticeMessage,
+      String errorMessage,
+      String redirectPath,
+      String usernamePrefill) {
     return renderInternal(
-        contextPath, welcomeMessage, errorMessage, redirectPath, usernamePrefill, false, true);
+        contextPath,
+        welcomeMessage,
+        noticeMessage,
+        errorMessage,
+        redirectPath,
+        usernamePrefill,
+        false,
+        true);
   }
 
   /**
@@ -64,12 +96,13 @@ public final class HopLoginPage {
       String redirectPath,
       boolean oauthConfigured) {
     return renderInternal(
-        contextPath, welcomeMessage, errorMessage, redirectPath, null, true, oauthConfigured);
+        contextPath, welcomeMessage, null, errorMessage, redirectPath, null, true, oauthConfigured);
   }
 
   private static String renderInternal(
       String contextPath,
       String welcomeMessage,
+      String noticeMessage,
       String errorMessage,
       String redirectPath,
       String usernamePrefill,
@@ -89,6 +122,14 @@ public final class HopLoginPage {
     String action = escapeHtml(ctx + PATH_LOGIN);
     String ssoHref =
         escapeHtml(ctx + "/oauth/start?redirect=" + urlEncode(sanitizeRedirect(redirectPath, ctx)));
+
+    StringBuilder noticeBlock = new StringBuilder();
+    if (noticeMessage != null && !noticeMessage.isBlank()) {
+      noticeBlock
+          .append("<div class=\"notice\" role=\"status\">")
+          .append(escapeHtml(noticeMessage))
+          .append("</div>");
+    }
 
     StringBuilder errorBlock = new StringBuilder();
     if (errorMessage != null && !errorMessage.isBlank()) {
@@ -122,7 +163,8 @@ public final class HopLoginPage {
     } else {
       formBlock =
           """
-          <form method="post" action="%s" autocomplete="on">
+          <div id="login-client-error" class="error" role="alert" hidden></div>
+          <form id="hop-login-form" method="post" action="%s" autocomplete="on" novalidate>
             <input type="hidden" name="redirect" value="%s"/>
             <div class="field">
               <label for="username">Username</label>
@@ -135,7 +177,10 @@ public final class HopLoginPage {
                      autocomplete="current-password" placeholder="Enter your password"/>
             </div>
             <div class="actions">
-              <button class="btn-primary" type="submit">Sign in</button>
+              <button id="login-submit" class="btn-primary" type="submit">
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span class="btn-label">Sign in</span>
+              </button>
             </div>
           </form>
           """
@@ -143,10 +188,83 @@ public final class HopLoginPage {
     }
 
     String badge = oauthMode ? "Single sign-on" : "Secure sign-in";
-    String focusScript =
+    String clientScript =
         oauthMode
             ? ""
-            : "document.getElementById('username') && document.getElementById('username').focus();";
+            : """
+              (function () {
+                var form = document.getElementById('hop-login-form');
+                var userEl = document.getElementById('username');
+                var passEl = document.getElementById('password');
+                var errEl = document.getElementById('login-client-error');
+                var btn = document.getElementById('login-submit');
+                var labelEl = btn ? btn.querySelector('.btn-label') : null;
+                var submitting = false;
+
+                function setSubmitting(loading) {
+                  submitting = loading;
+                  if (!btn) {
+                    return;
+                  }
+                  btn.disabled = loading;
+                  btn.setAttribute('aria-busy', loading ? 'true' : 'false');
+                  if (loading) {
+                    btn.classList.add('is-loading');
+                  } else {
+                    btn.classList.remove('is-loading');
+                  }
+                  if (labelEl) {
+                    labelEl.textContent = loading ? 'Signing in...' : 'Sign in';
+                  }
+                }
+
+                function showError(msg) {
+                  if (errEl) {
+                    errEl.textContent = msg;
+                    errEl.hidden = false;
+                  }
+                }
+
+                function clearError() {
+                  if (errEl) {
+                    errEl.textContent = '';
+                    errEl.hidden = true;
+                  }
+                }
+
+                if (userEl) {
+                  userEl.focus();
+                }
+
+                window.addEventListener('pageshow', function () {
+                  setSubmitting(false);
+                });
+
+                if (form) {
+                  form.addEventListener('submit', function (e) {
+                    if (submitting) {
+                      e.preventDefault();
+                      return;
+                    }
+                    var u = userEl ? userEl.value : '';
+                    var p = passEl ? passEl.value : '';
+                    if (!u || !u.trim() || !p || !p.trim()) {
+                      e.preventDefault();
+                      showError('Please enter username and password.');
+                      setSubmitting(false);
+                      if ((!u || !u.trim()) && userEl) {
+                        userEl.focus();
+                      } else if (passEl) {
+                        passEl.focus();
+                      }
+                      return;
+                    }
+                    clearError();
+                    setSubmitting(true);
+                  });
+                }
+              })();
+              """;
 
     return """
         <!DOCTYPE html>
@@ -155,7 +273,7 @@ public final class HopLoginPage {
           <meta charset="utf-8"/>
           <meta name="viewport" content="width=device-width, initial-scale=1"/>
           <meta name="robots" content="noindex,nofollow"/>
-          <title>Sign in · Apache Hop Web</title>
+          <title>%s</title>
           <link rel="stylesheet" href="%s"/>
           <link rel="icon" href="%s" type="image/svg+xml"/>
         </head>
@@ -163,8 +281,8 @@ public final class HopLoginPage {
           <div class="shell">
             <div class="card">
               <header class="brand">
-                <img class="brand-logo" src="%s" width="72" height="72" alt="Apache Hop"/>
-                <h1>Apache Hop Web</h1>
+                <img class="brand-logo" src="%s" width="72" height="72" alt="%s"/>
+                <h1>%s</h1>
                 <p class="subtitle">Data orchestration in the browser</p>
                 <span class="badge">%s</span>
               </header>
@@ -172,10 +290,7 @@ public final class HopLoginPage {
                 <p class="welcome">%s</p>
                 %s
                 %s
-                <p class="footer">
-                  Powered by
-                  <a href="https://hop.apache.org/" target="_blank" rel="noopener">Apache Hop</a>
-                </p>
+                %s
               </div>
             </div>
           </div>
@@ -183,7 +298,19 @@ public final class HopLoginPage {
         </body>
         </html>
         """
-        .formatted(cssHref, logoHref, logoHref, badge, welcome, errorBlock, formBlock, focusScript);
+        .formatted(
+            APP_TITLE,
+            cssHref,
+            logoHref,
+            logoHref,
+            APP_TITLE,
+            APP_TITLE,
+            badge,
+            welcome,
+            noticeBlock,
+            errorBlock,
+            formBlock,
+            clientScript);
   }
 
   private static String urlEncode(String value) {
@@ -287,6 +414,20 @@ public final class HopLoginPage {
   public static boolean isLoginPost(HttpMethod method, String path) {
     return Objects.equals(method, HttpMethod.POST)
         && (PATH_LOGIN.equals(path) || (PATH_LOGIN + "/").equals(path));
+  }
+
+  /**
+   * Whether the request path targets an HTTP/REST API endpoint that must receive status challenges
+   * rather than HTML login redirects.
+   */
+  public static boolean isApiPath(String path) {
+    if (path == null) {
+      return false;
+    }
+    return "/api".equals(path)
+        || path.startsWith("/api/")
+        || "/hop/api".equals(path)
+        || path.startsWith("/hop/api/");
   }
 
   public enum HttpMethod {

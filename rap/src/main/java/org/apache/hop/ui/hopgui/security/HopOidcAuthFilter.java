@@ -142,7 +142,7 @@ public class HopOidcAuthFilter implements Filter {
     }
 
     // Unauthenticated
-    if (wantsHtml(httpRequest)) {
+    if (!HopLoginPage.isApiPath(path) && wantsHtml(httpRequest)) {
       String redirect =
           path + (httpRequest.getQueryString() != null ? "?" + httpRequest.getQueryString() : "");
       if (redirect.isBlank() || "/".equals(redirect)) {

@@ -158,6 +158,21 @@ body::before {
   color: #9aafbc;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.notice {
+  background: var(--hop-sky-soft);
+  color: var(--hop-navy);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  margin-bottom: 16px;
+  border: 1px solid rgba(26, 143, 194, 0.25);
+  text-align: center;
+}
+
 .error {
   background: var(--hop-error-bg);
   color: var(--hop-error);
@@ -182,17 +197,53 @@ body::before {
   color: #fff;
   background: linear-gradient(180deg, var(--hop-accent) 0%, var(--hop-accent-hover) 100%);
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   box-shadow: 0 4px 14px rgba(26, 143, 194, 0.35);
-  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease, opacity 0.12s ease;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   filter: brightness(1.05);
   box-shadow: 0 6px 18px rgba(26, 143, 194, 0.4);
 }
 
-.btn-primary:active {
+.btn-primary:active:not(:disabled) {
   transform: translateY(1px);
+}
+
+.btn-primary:disabled,
+.btn-primary.is-loading {
+  cursor: wait;
+  opacity: 0.85;
+}
+
+.btn-spinner {
+  display: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  animation: hop-login-spin 0.75s linear infinite;
+}
+
+.btn-primary.is-loading .btn-spinner {
+  display: inline-block;
+}
+
+@keyframes hop-login-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner {
+    animation: none;
+  }
 }
 
 .footer {
@@ -250,6 +301,12 @@ body::before {
 
   .field input:focus {
     background: #1a3140;
+  }
+
+  .notice {
+    background: rgba(26, 143, 194, 0.16);
+    color: var(--hop-sky);
+    border-color: rgba(185, 229, 250, 0.25);
   }
 
   .footer {
