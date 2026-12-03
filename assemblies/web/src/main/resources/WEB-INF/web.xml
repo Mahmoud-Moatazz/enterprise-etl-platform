@@ -47,6 +47,10 @@
         <filter-name>CrossSiteRequest</filter-name>
         <url-pattern>/hop/*</url-pattern>
     </filter-mapping>
+    <filter-mapping>
+        <filter-name>CrossSiteRequest</filter-name>
+        <url-pattern>/api/auth/register</url-pattern>
+    </filter-mapping>
 
     <!-- Hop-managed BASIC auth (active only when mode is BASIC) -->
     <filter>
@@ -123,6 +127,16 @@
     <servlet-mapping>
         <servlet-name>Server</servlet-name>
         <url-pattern>/hop/*</url-pattern>
+    </servlet-mapping>
+
+    <!-- Admin-only user registration API (requires BASIC mode + ADMIN_ONLY policy + SECURITY_MANAGE) -->
+    <servlet>
+        <servlet-name>HopUserRegistration</servlet-name>
+        <servlet-class>org.apache.hop.ui.hopgui.security.HopUserRegistrationServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>HopUserRegistration</servlet-name>
+        <url-pattern>/api/auth/register</url-pattern>
     </servlet-mapping>
 
     <!-- The JSON API. Mapped on a longer prefix than the Server servlet above, so it wins. -->

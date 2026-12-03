@@ -35,6 +35,7 @@ import org.apache.hop.core.security.repository.AppDbException;
  *   <li>{@code HOP_WEB_ALLOW_DEFAULT_ADMIN} — {@code true} to allow default {@code admin}/{@code
  *       admin} bootstrap (local only)
  *   <li>{@code HOP_WEB_SEED_DEMO_USERS} — seed demo BASIC users
+ *   <li>{@code HOP_WEB_REGISTRATION_POLICY} — {@code DISABLED} (default) or {@code ADMIN_ONLY}
  *   <li>{@code HOP_WEB_OAUTH_ISSUER}, {@code HOP_WEB_OAUTH_CLIENT_ID}, {@code
  *       HOP_WEB_OAUTH_CLIENT_SECRET}, {@code HOP_WEB_OAUTH_REDIRECT_URI}, {@code
  *       HOP_WEB_OAUTH_SCOPES}, {@code HOP_WEB_OAUTH_ROLE_CLAIM}, {@code
@@ -48,6 +49,7 @@ public final class HopSecurityBootstrap {
   public static final String ENV_SEED_DEMO_USERS = "HOP_WEB_SEED_DEMO_USERS";
   public static final String ENV_ALLOW_UNAUTHENTICATED_SERVER_API =
       "HOP_WEB_ALLOW_UNAUTHENTICATED_SERVER_API";
+  public static final String ENV_REGISTRATION_POLICY = HopSecurityConfig.ENV_REGISTRATION_POLICY;
 
   public static final String ENV_OAUTH_ISSUER = "HOP_WEB_OAUTH_ISSUER";
   public static final String ENV_OAUTH_CLIENT_ID = "HOP_WEB_OAUTH_CLIENT_ID";
@@ -140,6 +142,8 @@ public final class HopSecurityBootstrap {
         LogChannel.GENERAL.logBasic(
             "Hop BASIC auth enabled with {0} user(s)", store.listUsers().size());
       }
+      LogChannel.GENERAL.logBasic(
+          "Hop Web registration policy: {0}", config.resolveRegistrationPolicy().name());
     } else if (config.getAuthMode() == HopSecurityConfig.AuthMode.OAUTH2) {
       if (!config.isOauthConfigured()) {
         LogChannel.GENERAL.logError(

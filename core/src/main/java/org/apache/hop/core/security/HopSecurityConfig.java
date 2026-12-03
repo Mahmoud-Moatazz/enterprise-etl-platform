@@ -56,6 +56,33 @@ public class HopSecurityConfig {
 
   public static final String SECURITY_FOLDER = "security";
   public static final String SECURITY_CONFIG_FILENAME = "security-config.json";
+  public static final String ENV_REGISTRATION_POLICY = "HOP_WEB_REGISTRATION_POLICY";
+
+  /** User registration policy for {@code POST /api/auth/register}. */
+  public enum RegistrationPolicy {
+    DISABLED,
+    ADMIN_ONLY;
+
+    /**
+     * Parse a registration policy name case-insensitively. Null or blank selects {@link #DISABLED}.
+     *
+     * @param value policy string
+     * @return matching policy
+     * @throws IllegalArgumentException if value is unrecognized
+     */
+    public static RegistrationPolicy parse(String value) {
+      if (value == null || value.isBlank()) {
+        return DISABLED;
+      }
+      try {
+        return RegistrationPolicy.valueOf(value.trim().toUpperCase(Locale.ROOT));
+      } catch (IllegalArgumentException e) {
+        throw new IllegalArgumentException(
+            "Unknown registration policy '" + value + "'. Valid values are: DISABLED, ADMIN_ONLY.",
+            e);
+      }
+    }
+  }
 
   /** Authentication mode. */
   public enum AuthMode {
@@ -103,6 +130,13 @@ public class HopSecurityConfig {
    * hop-server uses.
    */
   private String crossSitePolicy = CrossSitePolicy.SAME_SITE.getCode();
+
+  /**
+   * Registration policy for {@code POST /api/auth/register}. Defaults to {@code DISABLED}; set to
+   * {@code ADMIN_ONLY} (or {@code HOP_WEB_REGISTRATION_POLICY=ADMIN_ONLY}) to allow authenticated
+   * BASIC admins with {@link Permission#SECURITY_MANAGE} to create standard users.
+   */
+  private String registrationPolicy = RegistrationPolicy.DISABLED.name();
 
   /**
    * Optional explicit mapping from container role name → Hop role id ({@code admin}, {@code user},
@@ -165,6 +199,9 @@ public class HopSecurityConfig {
   /** Last cross-site policy value warned about, so a bad one is not logged per request. */
   private static volatile String warnedCrossSitePolicy;
 
+  /** Last registration policy value warned about, so a bad one is not logged per request. */
+  private static volatile String warnedRegistrationPolicy;
+
   /** Effective client secret: env {@code HOP_WEB_OAUTH_CLIENT_SECRET} overrides config file. */
   public String resolveOauthClientSecret() {
     String env = System.getenv("HOP_WEB_OAUTH_CLIENT_SECRET");
@@ -224,6 +261,39 @@ public class HopSecurityConfig {
               Level.WARNING,
               "Unusable cross-site policy ''{0}'', falling back to ''{1}''",
               new Object[] {value, CrossSitePolicy.SAME_SITE.getCode()});
+    }
+  }
+
+  /**
+   * Effective registration policy resolved dynamically as {@code -D} → environment → config file →
+   * {@link RegistrationPolicy#DISABLED}. Unrecognized values fail closed to {@link
+   * RegistrationPolicy#DISABLED}.
+   *
+   * @return effective registration policy, never null
+   */
+  public RegistrationPolicy resolveRegistrationPolicy() {
+    String prop = System.getProperty(ENV_REGISTRATION_POLICY);
+    String env = System.getenv(ENV_REGISTRATION_POLICY);
+    String value = (prop != null && !prop.isBlank()) ? prop : env;
+    if (value == null || value.isBlank()) {
+      value = registrationPolicy;
+    }
+    try {
+      return RegistrationPolicy.parse(value);
+    } catch (IllegalArgumentException e) {
+      warnUnusableRegistrationPolicy(value);
+      return RegistrationPolicy.DISABLED;
+    }
+  }
+
+  private static void warnUnusableRegistrationPolicy(String value) {
+    if (!Objects.equals(value, warnedRegistrationPolicy)) {
+      warnedRegistrationPolicy = value;
+      Logger.getLogger(HopSecurityConfig.class.getName())
+          .log(
+              Level.WARNING,
+              "Unusable registration policy ''{0}'', failing closed to ''{1}''",
+              new Object[] {value, RegistrationPolicy.DISABLED.name()});
     }
   }
 
