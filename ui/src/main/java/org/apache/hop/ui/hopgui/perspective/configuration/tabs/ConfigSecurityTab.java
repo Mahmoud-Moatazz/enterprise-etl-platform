@@ -220,12 +220,12 @@ public class ConfigSecurityTab {
     }
   }
 
-  private void reloadFromDisk() {
+  void reloadFromDisk() {
     try {
       HopSecurityConfig.clearCache();
-      HopUserStore.reset();
       HopSecurityConfig config = HopSecurityConfig.load();
       HopUserStore store = HopUserStore.getInstance();
+      store.reload();
       for (ISecurityConfigSection section : sections) {
         section.loadFrom(config, store);
       }

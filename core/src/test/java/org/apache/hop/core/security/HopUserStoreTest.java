@@ -20,6 +20,7 @@ package org.apache.hop.core.security;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -670,6 +671,27 @@ class HopUserStoreTest {
     HopUserStore dbStore = HopUserStore.initializeWithRepository(failingDbRepo);
     assertThrows(AppDbException.class, () -> dbStore.registerUser("dbuser1", "secret12"));
     assertEquals(failingDbRepo, dbStore.getRepository());
+  }
+
+  @Test
+  void testReloadPreservesInitializedRepositoryAndAuthentication() {
+    java.util.concurrent.atomic.AtomicInteger reloadCount =
+        new java.util.concurrent.atomic.AtomicInteger();
+    HopUser admin =
+        new HopUser("admin", PasswordHasher.hash("AdminSecret!"), List.of(HopRole.ADMIN.getId()));
+    IHopUserRepository customRepo = simpleInMemoryRepo(reloadCount, admin);
+
+    HopUserStore store = HopUserStore.initializeWithRepository(customRepo);
+    assertSame(customRepo, store.getRepository());
+    assertEquals(1, reloadCount.get());
+    assertTrue(store.authenticate("admin", "AdminSecret!").isPresent());
+
+    HopUserStore.getInstance().reload();
+
+    assertSame(customRepo, HopUserStore.getInstance().getRepository());
+    assertFalse(HopUserStore.getInstance().getRepository() instanceof JsonFileHopUserRepository);
+    assertEquals(2, reloadCount.get());
+    assertTrue(HopUserStore.getInstance().authenticate("admin", "AdminSecret!").isPresent());
   }
 
   private static IHopUserRepository simpleInMemoryRepo(
