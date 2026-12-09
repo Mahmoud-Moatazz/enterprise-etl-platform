@@ -67,13 +67,25 @@ public class AiAdvisorViews {
   }
 
   public static void openPerspective(HopGui hopGui) {
-    AiAdvisorPerspective perspective = AiAdvisorPerspective.getInstance();
+    AiAdvisorPerspective perspective = resolveAiPerspective(hopGui);
     if (perspective != null) {
       perspective.activate();
     }
   }
 
   public static void openDialog(HopGui hopGui) {
+    if (hopGui != null) {
+      AiAdvisorSessionStore store = AiAdvisorSessionStore.get(hopGui);
+      AiAdvisorSession active = AiAdvisorContextSupport.openActiveSession(hopGui, store, true);
+      if (active == null && store.getSessions().isEmpty()) {
+        AiAdvisorOpenRequest request = new AiAdvisorOpenRequest();
+        request.setReuseExisting(false);
+        request.setTitle(
+            org.apache.hop.i18n.BaseMessages.getString(
+                AiAdvisorPerspective.class, "AiAdvisor.Session.Untitled"));
+        store.open(request);
+      }
+    }
     AiAdvisorDialog.open(hopGui);
   }
 
@@ -128,16 +140,35 @@ public class AiAdvisorViews {
   public static AiAdvisorSession openSession(HopGui hopGui, AiAdvisorOpenRequest request) {
     AiAdvisorSessionStore store = AiAdvisorSessionStore.get(hopGui);
     AiAdvisorSession session = store.open(request);
+    AiAdvisorContextSupport.attachLifecycleForSession(hopGui, session);
     if (isDialogOpen(hopGui)) {
-      openDialog(hopGui);
+      AiAdvisorDialog.open(hopGui);
     } else if (isDockOpen(hopGui)) {
       openDock(hopGui);
     } else if (shouldOpenFloatingWindow(request)) {
-      openDialog(hopGui);
+      AiAdvisorDialog.open(hopGui);
     } else {
-      openPerspective(hopGui);
+      openPerspectiveForSession(hopGui);
     }
     return session;
+  }
+
+  private static void openPerspectiveForSession(HopGui hopGui) {
+    AiAdvisorPerspective perspective = resolveAiPerspective(hopGui);
+    if (perspective != null) {
+      perspective.activateForExplicitSession();
+    }
+  }
+
+  private static AiAdvisorPerspective resolveAiPerspective(HopGui hopGui) {
+    if (hopGui != null && hopGui.getPerspectiveManager() != null) {
+      AiAdvisorPerspective perspective =
+          hopGui.getPerspectiveManager().findPerspective(AiAdvisorPerspective.class);
+      if (perspective != null) {
+        return perspective;
+      }
+    }
+    return AiAdvisorPerspective.getInstance();
   }
 
   /**

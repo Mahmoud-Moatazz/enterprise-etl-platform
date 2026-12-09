@@ -123,6 +123,25 @@ public class AiAdvisorWorkbench extends Composite {
     AiAdvisorOpenRequest request = new AiAdvisorOpenRequest();
     request.setReuseExisting(false);
     request.setTitle(BaseMessages.getString(PKG, "AiAdvisor.Session.Untitled"));
+    AiAdvisorSession active = store.getActiveSession();
+    if (active != null
+        && active.hasLiveArtifact()
+        && host != null
+        && AiAdvisorContextSupport.isArtifactGraphAlive(host.getHopGui(), active)) {
+      request.setAdvisorPluginId(active.getAdvisorPluginId());
+      request.setLocation(active.getLocation());
+      request.setAreaLabel(active.getAreaLabel());
+      request.setArtifact(active.getArtifact());
+      request.setArtifactKind(active.getArtifactKind());
+      request.setArtifactName(active.getArtifactName());
+      request.setLogSupplier(active.getLogSupplier());
+      if (!org.apache.hop.core.util.Utils.isEmpty(active.getArtifactName())) {
+        request.setTitle(active.getArtifactName());
+      }
+      AiAdvisorSession created = store.open(request);
+      AiAdvisorContextSupport.attachLifecycleForSession(host.getHopGui(), created);
+      return created;
+    }
     return store.open(request);
   }
 
@@ -221,7 +240,14 @@ public class AiAdvisorWorkbench extends Composite {
           groups.put(area, group);
         }
         TreeItem item = new TreeItem(group, SWT.NONE);
-        item.setText(session.displayTitle());
+        String label =
+            session.isArtifactClosed()
+                ? session.displayTitle()
+                    + " ("
+                    + BaseMessages.getString(PKG, "AiAdvisor.Session.ClosedSuffix")
+                    + ")"
+                : session.displayTitle();
+        item.setText(label);
         item.setData(session.getId());
         group.setExpanded(true);
         if (session.getId().equals(store.getActiveSessionId())) {

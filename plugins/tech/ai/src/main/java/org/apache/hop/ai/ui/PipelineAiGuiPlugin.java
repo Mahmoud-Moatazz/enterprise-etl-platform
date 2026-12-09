@@ -17,14 +17,11 @@
 
 package org.apache.hop.ai.ui;
 
-import org.apache.hop.ai.advisor.AiAdvisorLocations;
 import org.apache.hop.ai.advisor.AiAdvisorOpenRequest;
-import org.apache.hop.ai.advisors.pipeline.PipelineAiAdvisor;
 import org.apache.hop.core.action.GuiContextAction;
 import org.apache.hop.core.gui.plugin.GuiPlugin;
 import org.apache.hop.core.gui.plugin.action.GuiActionType;
 import org.apache.hop.core.gui.plugin.toolbar.GuiToolbarElement;
-import org.apache.hop.i18n.BaseMessages;
 import org.apache.hop.pipeline.PipelineMeta;
 import org.apache.hop.ui.hopgui.HopGui;
 import org.apache.hop.ui.hopgui.file.pipeline.HopGuiPipelineGraph;
@@ -88,18 +85,8 @@ public class PipelineAiGuiPlugin {
     if (pipelineMeta == null) {
       return;
     }
-    AiAdvisorOpenRequest request = new AiAdvisorOpenRequest();
-    request.setAdvisorPluginId(PipelineAiAdvisor.ID);
-    request.setLocation(AiAdvisorLocations.PIPELINE_GRAPH);
-    request.setAreaLabel(
-        BaseMessages.getString(PipelineAiGuiPlugin.class, "PipelineAiGuiPlugin.Area.Label"));
-    request.setPreferFloatingWindow(true);
-    request.setArtifact(pipelineMeta);
-    request.setArtifactName(pipelineMeta.getName());
-    request.setArtifactKind("pipeline");
-    request.setTitle(pipelineMeta.getName());
-    request.setFocusNodeName(focusTransformName);
-    request.setLogSupplier(() -> AiAdvisorLogSupport.readPipelineLog(pipelineGraph));
+    AiAdvisorOpenRequest request =
+        AiAdvisorContextSupport.buildPipelineOpenRequest(pipelineGraph, focusTransformName);
     AiAdvisorViews.openSession(pipelineGraph.getHopGui(), request);
   }
 }

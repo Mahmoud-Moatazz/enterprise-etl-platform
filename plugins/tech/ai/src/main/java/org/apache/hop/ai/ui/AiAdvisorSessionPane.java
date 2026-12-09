@@ -33,6 +33,7 @@ import org.apache.hop.ai.advisor.AiProposal;
 import org.apache.hop.ai.advisor.AiProposalValidation;
 import org.apache.hop.ai.advisor.IAiAdvisor;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.advisors.workflow.WorkflowAiAdvisor;
 import org.apache.hop.ai.config.HopAiConfig;
 import org.apache.hop.ai.config.HopAiConfigSingleton;
 import org.apache.hop.ai.engine.AiAdvisorEngine;
@@ -50,6 +51,7 @@ import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.plugins.IPlugin;
 import org.apache.hop.core.util.Utils;
 import org.apache.hop.i18n.BaseMessages;
+import org.apache.hop.pipeline.PipelineMeta;
 import org.apache.hop.ui.core.ConstUi;
 import org.apache.hop.ui.core.FormDataBuilder;
 import org.apache.hop.ui.core.PropsUi;
@@ -60,15 +62,19 @@ import org.apache.hop.ui.core.gui.GuiResource;
 import org.apache.hop.ui.core.widget.MetaSelectionLine;
 import org.apache.hop.ui.core.widget.editor.IContentEditorWidget;
 import org.apache.hop.ui.hopgui.BackgroundThreadFacade;
+import org.apache.hop.ui.hopgui.HopGui;
 import org.apache.hop.ui.hopgui.file.IHopFileTypeHandler;
 import org.apache.hop.ui.hopgui.file.shared.HopGuiAbstractGraph;
 import org.apache.hop.ui.hopgui.perspective.TabItemHandler;
 import org.apache.hop.ui.hopgui.perspective.explorer.ExplorerPerspective;
 import org.apache.hop.ui.util.EnvironmentUtils;
+import org.apache.hop.workflow.WorkflowMeta;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.PaintEvent;
 import org.eclipse.swt.layout.FormAttachment;
 import org.eclipse.swt.layout.FormData;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.layout.RowLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
@@ -78,6 +84,7 @@ import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Listener;
+import org.eclipse.swt.widgets.MessageBox;
 import org.eclipse.swt.widgets.Text;
 
 /** Chat UI for the selected {@link AiAdvisorSession}. */
@@ -89,6 +96,10 @@ public class AiAdvisorSessionPane extends Composite {
   private final AiAdvisorSessionStore store;
 
   private AiAdvisorSession session;
+  private Composite bindingBar;
+  private Label wlBinding;
+  private Button wBindActive;
+  private Button wNewPipeline;
   private Combo wAdvisor;
   private Combo wScenario;
   private MetaSelectionLine<AiProvider> wProvider;
@@ -305,15 +316,47 @@ public class AiAdvisorSessionPane extends Composite {
   }
 
   private Control createHeader(int margin) {
+    bindingBar = new Composite(this, SWT.NONE);
+    PropsUi.setLook(bindingBar);
+    GridLayout bindingLayout = new GridLayout(3, false);
+    bindingLayout.marginWidth = 0;
+    bindingLayout.marginHeight = 0;
+    bindingLayout.horizontalSpacing = margin;
+    bindingBar.setLayout(bindingLayout);
+    bindingBar.setLayoutData(new FormDataBuilder().left().top().right().result());
+
+    wlBinding = new Label(bindingBar, SWT.LEFT | SWT.WRAP);
+    PropsUi.setLook(wlBinding);
+    wlBinding.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+    wBindActive = new Button(bindingBar, SWT.PUSH);
+    PropsUi.setLook(wBindActive);
+    wBindActive.setText(BaseMessages.getString(PKG, "AiAdvisor.Binding.BindActive.Label"));
+    wBindActive.setToolTipText(BaseMessages.getString(PKG, "AiAdvisor.Binding.BindActive.Tooltip"));
+    wBindActive.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
+    wBindActive.addListener(SWT.Selection, e -> onBindActive());
+
+    wNewPipeline = new Button(bindingBar, SWT.PUSH);
+    PropsUi.setLook(wNewPipeline);
+    wNewPipeline.setText(BaseMessages.getString(PKG, "AiAdvisor.Binding.NewPipeline.Label"));
+    wNewPipeline.setToolTipText(
+        BaseMessages.getString(PKG, "AiAdvisor.Binding.NewPipeline.Tooltip"));
+    wNewPipeline.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
+    wNewPipeline.addListener(SWT.Selection, e -> onCreateNewPipeline());
+
     Label wlAdvisor = new Label(this, SWT.LEFT);
     wlAdvisor.setText(BaseMessages.getString(PKG, "AiAdvisor.Advisor.Label"));
     PropsUi.setLook(wlAdvisor);
-    wlAdvisor.setLayoutData(new FormDataBuilder().left().top().result());
+    wlAdvisor.setLayoutData(new FormDataBuilder().left().top(bindingBar, margin).result());
 
     wAdvisor = new Combo(this, SWT.READ_ONLY | SWT.BORDER);
     PropsUi.setLook(wAdvisor);
     wAdvisor.setLayoutData(
-        new FormDataBuilder().left(wlAdvisor, margin).top().right(50, -margin).result());
+        new FormDataBuilder()
+            .left(wlAdvisor, margin)
+            .top(bindingBar, margin)
+            .right(50, -margin)
+            .result());
     wAdvisor.addListener(
         SWT.Selection,
         e -> {
@@ -325,11 +368,13 @@ public class AiAdvisorSessionPane extends Composite {
     Label wlScenario = new Label(this, SWT.LEFT);
     wlScenario.setText(BaseMessages.getString(PKG, "AiAdvisor.Scenario.Label"));
     PropsUi.setLook(wlScenario);
-    wlScenario.setLayoutData(new FormDataBuilder().left(wAdvisor, margin).top().result());
+    wlScenario.setLayoutData(
+        new FormDataBuilder().left(wAdvisor, margin).top(bindingBar, margin).result());
 
     wScenario = new Combo(this, SWT.READ_ONLY | SWT.BORDER);
     PropsUi.setLook(wScenario);
-    wScenario.setLayoutData(new FormDataBuilder().left(wlScenario, margin).top().right().result());
+    wScenario.setLayoutData(
+        new FormDataBuilder().left(wlScenario, margin).top(bindingBar, margin).right().result());
     wScenario.addListener(
         SWT.Selection,
         e -> {
@@ -545,24 +590,147 @@ public class AiAdvisorSessionPane extends Composite {
       reloadAdvisors();
       reloadProviders();
       if (session == null) {
-        setEnabled(false);
+        setSessionControlsEnabled(false);
+        updateBindingBar();
         wlStatus.setText(BaseMessages.getString(PKG, "AiAdvisor.Status.NoSession"));
         transcript.showSession(null);
         updateSendButton();
         return;
       }
-      setEnabled(true);
+      setSessionControlsEnabled(true);
       selectAdvisor(session.getAdvisorPluginId());
       reloadScenariosAndInclusions();
       selectScenario(session.getScenarioId());
       applyInclusionsFromSession();
       updateMetadataSelectButton();
       updateInclusionPickerButtons();
-      wlStatus.setText(Const.NVL(session.getStatusMessage(), ""));
+      updateBindingBar();
+      wlStatus.setText(resolveDisplayStatusMessage());
       transcript.showSession(session, this::reviewProposalsForTurn);
       updateSendButton();
     } finally {
       updatingUi = false;
+    }
+  }
+
+  private void setSessionControlsEnabled(boolean enabled) {
+    wAdvisor.setEnabled(enabled);
+    wScenario.setEnabled(enabled);
+    wProvider.setEnabled(enabled);
+    sharingPanel.setEnabled(enabled);
+    wPrompt.setEnabled(enabled);
+  }
+
+  private String resolveDisplayStatusMessage() {
+    if (session == null) {
+      return BaseMessages.getString(PKG, "AiAdvisor.Status.NoSession");
+    }
+    String explicit = Const.NVL(session.getStatusMessage(), "");
+    if (!Utils.isEmpty(explicit)) {
+      return explicit;
+    }
+    if (session.isArtifactClosed()) {
+      return closedArtifactMessage();
+    }
+    if (!session.hasLiveArtifact()
+        && AiAdvisorContextSupport.advisorRequiresArtifact(selectedAdvisorId())) {
+      return requiresArtifactMessage();
+    }
+    return "";
+  }
+
+  private void updateBindingBar() {
+    if (bindingBar == null || bindingBar.isDisposed()) {
+      return;
+    }
+    HopGui hopGui = host != null ? host.getHopGui() : null;
+    boolean hasActiveBindable = AiAdvisorContextSupport.hasActiveBindableArtifact(hopGui);
+    boolean showBindButton = false;
+    if (session != null && session.hasLiveArtifact()) {
+      Object artifact = session.getArtifact();
+      String name = Const.NVL(session.getArtifactName(), "");
+      if (artifact instanceof PipelineMeta) {
+        wlBinding.setText(BaseMessages.getString(PKG, "AiAdvisor.Binding.Pipeline", name));
+      } else if (artifact instanceof WorkflowMeta) {
+        wlBinding.setText(BaseMessages.getString(PKG, "AiAdvisor.Binding.Workflow", name));
+      } else {
+        wlBinding.setText(
+            BaseMessages.getString(
+                PKG,
+                "AiAdvisor.Binding.Other",
+                Const.NVL(session.getArtifactKind(), "Context"),
+                name));
+      }
+    } else if (session != null && session.isArtifactClosed()) {
+      wlBinding.setText(closedArtifactMessage());
+      showBindButton = hasActiveBindable;
+    } else {
+      wlBinding.setText(BaseMessages.getString(PKG, "AiAdvisor.Binding.Unbound"));
+      showBindButton = hasActiveBindable && session != null;
+    }
+    wBindActive.setVisible(showBindButton);
+    wBindActive.setEnabled(showBindButton);
+    if (wBindActive.getLayoutData() instanceof GridData gd) {
+      gd.exclude = !showBindButton;
+    }
+    wNewPipeline.setVisible(true);
+    wNewPipeline.setEnabled(hopGui != null);
+    bindingBar.layout(true, true);
+    layout(true, true);
+  }
+
+  private String closedArtifactMessage() {
+    String closedName =
+        session != null
+            ? Const.NVL(session.getClosedArtifactName(), Const.NVL(session.getArtifactName(), ""))
+            : "";
+    String key =
+        session != null && "workflow".equalsIgnoreCase(session.getArtifactKind())
+            ? "AiAdvisor.Binding.ClosedWorkflow"
+            : "AiAdvisor.Binding.Closed";
+    return BaseMessages.getString(PKG, key, closedName);
+  }
+
+  private String requiresArtifactMessage() {
+    String key =
+        WorkflowAiAdvisor.ID.equals(selectedAdvisorId())
+            ? "AiAdvisor.Binding.RequiresWorkflow"
+            : "AiAdvisor.Binding.RequiresArtifact";
+    return BaseMessages.getString(PKG, key);
+  }
+
+  private void onBindActive() {
+    HopGui hopGui = host != null ? host.getHopGui() : null;
+    if (hopGui == null) {
+      return;
+    }
+    AiAdvisorContextSupport.bindToActiveArtifact(hopGui, store, session);
+  }
+
+  private void onCreateNewPipeline() {
+    HopGui hopGui = host != null ? host.getHopGui() : null;
+    if (hopGui == null) {
+      return;
+    }
+    try {
+      AiAdvisorSession target =
+          session != null && !session.hasLiveArtifact() && !session.isArtifactClosed()
+              ? session
+              : null;
+      AiAdvisorSession bound =
+          AiAdvisorContextSupport.createNewPipelineAndBind(hopGui, store, target);
+      if (bound != null
+          && host instanceof AiAdvisorPerspective
+          && !AiAdvisorViews.isDialogOpen(hopGui)
+          && !AiAdvisorViews.isDockOpen(hopGui)) {
+        AiAdvisorDialog.open(hopGui);
+      }
+    } catch (Exception ex) {
+      new ErrorDialog(
+          host.getShell(),
+          BaseMessages.getString(PKG, "AiAdvisor.Binding.CreatePipelineFailed.Title"),
+          BaseMessages.getString(PKG, "AiAdvisor.Binding.CreatePipelineFailed.Message"),
+          ex instanceof HopException ? ex : new HopException(ex));
     }
   }
 
@@ -579,6 +747,9 @@ public class AiAdvisorSessionPane extends Composite {
     updatingUi = true;
     try {
       reloadScenariosAndInclusions();
+      updateBindingBar();
+      wlStatus.setText(resolveDisplayStatusMessage());
+      updateSendButton();
     } finally {
       updatingUi = false;
     }
@@ -595,8 +766,9 @@ public class AiAdvisorSessionPane extends Composite {
     }
     wAdvisor.setItems(names);
     if (session != null && !advisorPlugins.isEmpty()) {
-      boolean present = false;
+      boolean hasLiveArtifact = session.hasLiveArtifact();
       String current = session.getAdvisorPluginId();
+      boolean present = false;
       for (IPlugin plugin : advisorPlugins) {
         if (plugin.getIds()[0].equals(current)) {
           present = true;
@@ -604,7 +776,20 @@ public class AiAdvisorSessionPane extends Composite {
         }
       }
       if (!present) {
-        session.setAdvisorPluginId(advisorPlugins.get(0).getIds()[0]);
+        if (hasLiveArtifact) {
+          session.setAdvisorPluginId(advisorPlugins.get(0).getIds()[0]);
+        } else if (!session.isArtifactClosed()) {
+          String fallback = "";
+          for (IPlugin plugin : advisorPlugins) {
+            if (!AiAdvisorContextSupport.advisorRequiresArtifact(plugin.getIds()[0])) {
+              fallback = plugin.getIds()[0];
+              break;
+            }
+          }
+          session.setAdvisorPluginId(fallback);
+        } else {
+          session.setAdvisorPluginId("");
+        }
       }
     } else if (session != null && advisorPlugins.isEmpty()) {
       session.setAdvisorPluginId("");
@@ -937,8 +1122,24 @@ public class AiAdvisorSessionPane extends Composite {
           gui.getImage(
               "ui/images/logo_icon.svg", ConstUi.LARGE_ICON_SIZE, ConstUi.LARGE_ICON_SIZE));
       wSend.setToolTipText(BaseMessages.getString(PKG, "AiAdvisor.Send.Tooltip"));
-      wSend.setEnabled(HopAiConfigSingleton.getConfig().isAiEnabled() && session != null);
+      wSend.setEnabled(isSendAllowed());
     }
+  }
+
+  private boolean isSendAllowed() {
+    if (!HopAiConfigSingleton.getConfig().isAiEnabled() || session == null) {
+      return false;
+    }
+    String advisorId = selectedAdvisorId();
+    if (Utils.isEmpty(advisorId)) {
+      return false;
+    }
+    if (AiAdvisorContextSupport.advisorRequiresArtifact(advisorId)) {
+      return session.hasLiveArtifact()
+          && AiAdvisorContextSupport.isArtifactGraphAlive(
+              host != null ? host.getHopGui() : null, session);
+    }
+    return !session.isArtifactClosed();
   }
 
   private void send() {
@@ -948,6 +1149,13 @@ public class AiAdvisorSessionPane extends Composite {
     HopAiConfig config = HopAiConfigSingleton.getConfig();
     if (!config.isAiEnabled()) {
       wlStatus.setText(BaseMessages.getString(PKG, "AiAdvisor.Status.Disabled"));
+      return;
+    }
+    if (!isSendAllowed()) {
+      updateBindingBar();
+      wlStatus.setText(
+          session.isArtifactClosed() ? closedArtifactMessage() : requiresArtifactMessage());
+      updateSendButton();
       return;
     }
     String prompt = wPrompt.getText();
@@ -1060,6 +1268,9 @@ public class AiAdvisorSessionPane extends Composite {
       wlStatus.setText(BaseMessages.getString(PKG, "AiAdvisor.Status.NoAdvisor"));
       return;
     }
+    if (!ensureArtifactValidBeforeApply(selectedAdvisorId(), null)) {
+      return;
+    }
     AiAdvisorRequest request = new AiAdvisorRequest();
     request.setArtifact(session.getArtifact());
     request.setVariables(host.getVariables());
@@ -1086,6 +1297,9 @@ public class AiAdvisorSessionPane extends Composite {
     }
     List<AiProposal> selected = reviewDialog.getSelectedProposals();
     if (selected.isEmpty()) {
+      return;
+    }
+    if (!ensureArtifactValidBeforeApply(selectedAdvisorId(), request.getArtifact())) {
       return;
     }
     try {
@@ -1148,8 +1362,30 @@ public class AiAdvisorSessionPane extends Composite {
     host.getHopGui().getEventsHandler().fire(HopGuiEvents.MetadataChanged.name());
   }
 
+  private boolean ensureArtifactValidBeforeApply(String advisorId, Object expectedArtifact) {
+    HopGui hopGui = host != null ? host.getHopGui() : null;
+    if (AiAdvisorContextSupport.canApplyProposals(hopGui, session, advisorId, expectedArtifact)) {
+      return true;
+    }
+    if (session == null) {
+      return false;
+    }
+    String message =
+        session.isArtifactClosed() ? closedArtifactMessage() : requiresArtifactMessage();
+    wlStatus.setText(message);
+    updateBindingBar();
+    updateSendButton();
+    if (host != null && host.getShell() != null && !host.getShell().isDisposed()) {
+      MessageBox box = new MessageBox(host.getShell(), SWT.OK | SWT.ICON_WARNING);
+      box.setText(BaseMessages.getString(PKG, "AiAdvisor.Apply.Error.Title"));
+      box.setMessage(message);
+      box.open();
+    }
+    return false;
+  }
+
   private void refreshBoundGraph() {
-    if (host.getHopGui() == null || session == null || session.getArtifact() == null) {
+    if (host.getHopGui() == null || session == null || !session.hasLiveArtifact()) {
       return;
     }
     ExplorerPerspective explorer =
@@ -1173,9 +1409,7 @@ public class AiAdvisorSessionPane extends Composite {
 
   private void selectAdvisor(String pluginId) {
     if (Utils.isEmpty(pluginId)) {
-      if (wAdvisor.getItemCount() > 0) {
-        wAdvisor.select(0);
-      }
+      wAdvisor.deselectAll();
       return;
     }
     for (int i = 0; i < advisorPlugins.size(); i++) {
@@ -1206,7 +1440,7 @@ public class AiAdvisorSessionPane extends Composite {
   private IPlugin selectedAdvisorPlugin() {
     int index = wAdvisor.getSelectionIndex();
     if (index < 0 || index >= advisorPlugins.size()) {
-      return advisorPlugins.isEmpty() ? null : advisorPlugins.get(0);
+      return null;
     }
     return advisorPlugins.get(index);
   }
@@ -1230,8 +1464,12 @@ public class AiAdvisorSessionPane extends Composite {
   }
 
   private IAiAdvisor loadSelectedAdvisor() {
+    String pluginId = selectedAdvisorId();
+    if (Utils.isEmpty(pluginId)) {
+      return null;
+    }
     try {
-      return AiAdvisorPlugins.load(selectedAdvisorId());
+      return AiAdvisorPlugins.load(pluginId);
     } catch (HopException e) {
       return null;
     }

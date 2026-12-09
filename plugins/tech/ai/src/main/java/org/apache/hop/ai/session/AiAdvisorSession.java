@@ -21,7 +21,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import lombok.Getter;
 import lombok.Setter;
@@ -30,6 +32,8 @@ import org.apache.hop.ai.advisor.AiAdvisorMetadataSelection;
 import org.apache.hop.ai.advisor.AiProposal;
 import org.apache.hop.ai.advisor.IAiAdvisor;
 import org.apache.hop.ai.engine.AiProposalPreview;
+import org.apache.hop.core.Const;
+import org.apache.hop.core.util.Utils;
 
 /**
  * One advisory conversation. Lives in {@link AiAdvisorSessionStore} so perspective, dialog and dock
@@ -63,6 +67,73 @@ public class AiAdvisorSession {
   private boolean working;
   private volatile boolean cancelled;
   private volatile Thread workerThread;
+  private boolean artifactClosed;
+  private String closedArtifactName = "";
+  private transient BooleanSupplier artifactAliveCheck;
+
+  public boolean hasLiveArtifact() {
+    if (artifactClosed || artifact == null) {
+      return false;
+    }
+    if (artifactAliveCheck != null && !artifactAliveCheck.getAsBoolean()) {
+      invalidateArtifact();
+      return false;
+    }
+    return true;
+  }
+
+  public boolean invalidateArtifact() {
+    boolean changed = artifact != null || !artifactClosed || logSupplier != null;
+    if (Utils.isEmpty(closedArtifactName) && !Utils.isEmpty(artifactName)) {
+      closedArtifactName = artifactName;
+    }
+    artifact = null;
+    logSupplier = null;
+    artifactAliveCheck = null;
+    artifactClosed = true;
+    return changed;
+  }
+
+  public void bindArtifact(
+      String advisorPluginId,
+      String location,
+      String areaLabel,
+      Object artifact,
+      String artifactKind,
+      String artifactName,
+      String title,
+      Supplier<String> logSupplier) {
+    String previousArtifactName = this.artifactName;
+    this.advisorPluginId = Const.NVL(advisorPluginId, "");
+    if (!Utils.isEmpty(location)) {
+      this.location = location;
+    }
+    this.areaLabel = Const.NVL(areaLabel, "");
+    this.artifact = artifact;
+    this.artifactKind = Const.NVL(artifactKind, "");
+    this.artifactName = Const.NVL(artifactName, "");
+    this.logSupplier = logSupplier;
+    this.artifactClosed = false;
+    this.closedArtifactName = "";
+    this.artifactAliveCheck = null;
+    if (Utils.isEmpty(this.title) || Objects.equals(this.title, previousArtifactName)) {
+      this.title = Const.NVL(title, this.artifactName);
+    }
+  }
+
+  public boolean syncArtifactRename(String newArtifactName) {
+    String normalized = Const.NVL(newArtifactName, "");
+    boolean changed = false;
+    String oldArtifactName = Const.NVL(this.artifactName, "");
+    if (!Objects.equals(oldArtifactName, normalized)) {
+      this.artifactName = normalized;
+      changed = true;
+      if (Utils.isEmpty(this.title) || Objects.equals(this.title, oldArtifactName)) {
+        this.title = normalized;
+      }
+    }
+    return changed;
+  }
 
   public boolean isEmpty() {
     return turns.isEmpty();

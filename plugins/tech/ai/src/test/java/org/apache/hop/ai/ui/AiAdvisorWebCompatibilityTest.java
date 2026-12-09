@@ -73,6 +73,7 @@ class AiAdvisorWebCompatibilityTest {
           AiAdvisorProposalReviewDialog.class,
           AiAdvisorMetadataSelectionDialog.class,
           AiAdvisorDialog.class,
+          AiAdvisorContextSupport.class,
           PipelineAiGuiPlugin.class,
           WorkflowAiGuiPlugin.class);
 

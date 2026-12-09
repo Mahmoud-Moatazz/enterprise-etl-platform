@@ -20,10 +20,12 @@ package org.apache.hop.ai.ui;
 import java.util.List;
 import org.apache.hop.ai.advisor.AiAdvisorOpenRequest;
 import org.apache.hop.ai.session.AiAdvisorSession;
+import org.apache.hop.ai.session.AiAdvisorSessionStore;
 import org.apache.hop.core.gui.plugin.GuiPlugin;
 import org.apache.hop.core.gui.plugin.key.GuiKeyboardShortcut;
 import org.apache.hop.core.gui.plugin.key.GuiOsxKeyboardShortcut;
 import org.apache.hop.core.variables.IVariables;
+import org.apache.hop.i18n.BaseMessages;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.ui.core.FormDataBuilder;
 import org.apache.hop.ui.hopgui.HopGui;
@@ -55,6 +57,7 @@ public class AiAdvisorPerspective implements IHopPerspective, IAiAdvisorWorkbenc
 
   private HopGui hopGui;
   private AiAdvisorWorkbench workbench;
+  private boolean activatingExplicitSession;
 
   public AiAdvisorPerspective() {
     instance = this;
@@ -91,9 +94,28 @@ public class AiAdvisorPerspective implements IHopPerspective, IAiAdvisorWorkbenc
     hopGui.setActivePerspective(this);
   }
 
+  public void activateForExplicitSession() {
+    activatingExplicitSession = true;
+    try {
+      activate();
+    } finally {
+      activatingExplicitSession = false;
+    }
+  }
+
   @Override
   public void perspectiveActivated() {
-    // Sessions refresh through the store listener.
+    if (hopGui == null || activatingExplicitSession) {
+      return;
+    }
+    AiAdvisorSessionStore store = AiAdvisorSessionStore.get(hopGui);
+    AiAdvisorSession active = AiAdvisorContextSupport.openActiveSession(hopGui, store, false);
+    if (active == null && store.getSessions().isEmpty()) {
+      AiAdvisorOpenRequest request = new AiAdvisorOpenRequest();
+      request.setReuseExisting(false);
+      request.setTitle(BaseMessages.getString(PKG, "AiAdvisor.Session.Untitled"));
+      store.open(request);
+    }
   }
 
   @Override

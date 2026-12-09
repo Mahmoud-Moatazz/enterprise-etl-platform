@@ -103,14 +103,30 @@ public class AiAdvisorSessionStore {
     if (request == null || !request.isReuseExisting()) {
       return null;
     }
+    String advisorPluginId = nvl(request.getAdvisorPluginId());
+    String location = nvl(request.getLocation());
+    String artifactName = nvl(request.getArtifactName());
+    Object requestArtifact = request.getArtifact();
     for (AiAdvisorSession session : sessions) {
-      if (!Objects.equals(session.getAdvisorPluginId(), nvl(request.getAdvisorPluginId()))) {
+      if (session.isArtifactClosed()) {
         continue;
       }
-      if (!Objects.equals(nvl(session.getLocation()), nvl(request.getLocation()))) {
+      if (!Objects.equals(session.getAdvisorPluginId(), advisorPluginId)) {
         continue;
       }
-      if (!Objects.equals(nvl(session.getArtifactName()), nvl(request.getArtifactName()))) {
+      if (!Objects.equals(nvl(session.getLocation()), location)) {
+        continue;
+      }
+      if (requestArtifact != null) {
+        if (session.getArtifact() == requestArtifact) {
+          return session;
+        }
+        continue;
+      }
+      if (session.getArtifact() != null) {
+        continue;
+      }
+      if (!Objects.equals(nvl(session.getArtifactName()), artifactName)) {
         continue;
       }
       return session;
@@ -126,6 +142,11 @@ public class AiAdvisorSessionStore {
       }
       if (request.getArtifact() != null) {
         existing.setArtifact(request.getArtifact());
+        existing.setArtifactClosed(false);
+        existing.setClosedArtifactName("");
+      }
+      if (!Utils.isEmpty(request.getArtifactName())) {
+        existing.syncArtifactRename(request.getArtifactName());
       }
       if (request.getLogSupplier() != null) {
         existing.setLogSupplier(request.getLogSupplier());
@@ -150,6 +171,64 @@ public class AiAdvisorSessionStore {
       session.setAttributes(copyAttributes(request.getAttributes()));
     }
     return add(session);
+  }
+
+  public void bindArtifact(
+      AiAdvisorSession session,
+      String advisorPluginId,
+      String location,
+      String areaLabel,
+      Object artifact,
+      String artifactKind,
+      String artifactName,
+      String title,
+      java.util.function.Supplier<String> logSupplier) {
+    if (session == null || artifact == null) {
+      return;
+    }
+    session.bindArtifact(
+        advisorPluginId,
+        location,
+        areaLabel,
+        artifact,
+        artifactKind,
+        artifactName,
+        title,
+        logSupplier);
+    activeSessionId = session.getId();
+    fireChanged();
+  }
+
+  public void syncArtifactRename(Object artifact, String newArtifactName) {
+    if (artifact == null) {
+      return;
+    }
+    boolean changed = false;
+    for (AiAdvisorSession session : sessions) {
+      if (!session.isArtifactClosed() && session.getArtifact() == artifact) {
+        if (session.syncArtifactRename(newArtifactName)) {
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      fireChanged();
+    }
+  }
+
+  public void invalidateArtifact(Object artifact) {
+    if (artifact == null) {
+      return;
+    }
+    boolean changed = false;
+    for (AiAdvisorSession session : sessions) {
+      if (session.getArtifact() == artifact && session.invalidateArtifact()) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      fireChanged();
+    }
   }
 
   static void mergeAttributes(AiAdvisorSession session, AiAdvisorOpenRequest request) {

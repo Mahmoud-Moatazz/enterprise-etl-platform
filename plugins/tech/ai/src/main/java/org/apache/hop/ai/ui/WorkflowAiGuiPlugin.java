@@ -17,14 +17,11 @@
 
 package org.apache.hop.ai.ui;
 
-import org.apache.hop.ai.advisor.AiAdvisorLocations;
 import org.apache.hop.ai.advisor.AiAdvisorOpenRequest;
-import org.apache.hop.ai.advisors.workflow.WorkflowAiAdvisor;
 import org.apache.hop.core.action.GuiContextAction;
 import org.apache.hop.core.gui.plugin.GuiPlugin;
 import org.apache.hop.core.gui.plugin.action.GuiActionType;
 import org.apache.hop.core.gui.plugin.toolbar.GuiToolbarElement;
-import org.apache.hop.i18n.BaseMessages;
 import org.apache.hop.ui.hopgui.HopGui;
 import org.apache.hop.ui.hopgui.file.workflow.HopGuiWorkflowGraph;
 import org.apache.hop.ui.hopgui.file.workflow.context.HopGuiWorkflowActionContext;
@@ -87,18 +84,8 @@ public class WorkflowAiGuiPlugin {
     if (workflowMeta == null) {
       return;
     }
-    AiAdvisorOpenRequest request = new AiAdvisorOpenRequest();
-    request.setAdvisorPluginId(WorkflowAiAdvisor.ID);
-    request.setLocation(AiAdvisorLocations.WORKFLOW_GRAPH);
-    request.setAreaLabel(
-        BaseMessages.getString(WorkflowAiGuiPlugin.class, "WorkflowAiGuiPlugin.Area.Label"));
-    request.setPreferFloatingWindow(true);
-    request.setArtifact(workflowMeta);
-    request.setArtifactName(workflowMeta.getName());
-    request.setArtifactKind("workflow");
-    request.setTitle(workflowMeta.getName());
-    request.setFocusNodeName(focusActionName);
-    request.setLogSupplier(() -> AiAdvisorLogSupport.readWorkflowLog(workflowGraph));
+    AiAdvisorOpenRequest request =
+        AiAdvisorContextSupport.buildWorkflowOpenRequest(workflowGraph, focusActionName);
     AiAdvisorViews.openSession(workflowGraph.getHopGui(), request);
   }
 }
