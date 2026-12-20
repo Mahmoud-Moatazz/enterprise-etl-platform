@@ -29,14 +29,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hop.ai.advisor.AiAdvisorLocations;
 import org.apache.hop.ai.advisor.AiAdvisorOpenRequest;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
+import org.apache.hop.ai.advisor.AiAdvisorResponse;
 import org.apache.hop.ai.advisor.AiProposal;
 import org.apache.hop.ai.advisor.AiProposalValidation;
 import org.apache.hop.ai.advisors.pipeline.PipelineAiAdvisor;
 import org.apache.hop.ai.advisors.workflow.WorkflowAiAdvisor;
 import org.apache.hop.ai.ui.AiAdvisorContextSupport;
+import org.apache.hop.ai.ui.AiAdvisorSessionPane;
+import org.apache.hop.ai.ui.IAiAdvisorWorkbenchHost;
 import org.apache.hop.core.HopEnvironment;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.variables.Variables;
@@ -263,5 +269,216 @@ class AiAdvisorSessionBindingLifecycleTest {
     assertTrue(s1.isArtifactClosed());
     assertFalse(s1.hasLiveArtifact());
     assertTrue(s2.hasLiveArtifact());
+  }
+
+  @Test
+  void modelCompletionTransitionsSessionEvenWhenUiCallbackIsDropped() {
+    AiAdvisorSession session = new AiAdvisorSession();
+    AiAdvisorTurn turn = new AiAdvisorTurn();
+    turn.setUserPrompt("Add Dummy");
+    session.addTurn(turn);
+
+    String requestId = session.beginRequest(turn);
+    assertTrue(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.WORKING, turn.getRequestState());
+
+    AiAdvisorResponse response = new AiAdvisorResponse();
+    response.setMarkdownAdvice("Created proposal.");
+    response.setProposalBlockPresent(true);
+    response.setFinishReason("STOP");
+    AiProposal proposal = new AiProposal();
+    proposal.setType("ADD_TRANSFORM");
+    response.setProposals(List.of(proposal));
+
+    // Simulate background worker committing terminal state before asyncExec (which gets dropped).
+    AiAdvisorSessionPane.completeTurnModel(session, requestId, turn, response, null);
+    assertFalse(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.SUCCESS, turn.getRequestState());
+    assertEquals("Created proposal.", turn.getAssistantAdvice());
+    assertEquals(1, turn.getProposals().size());
+    assertEquals("STOP", turn.getFinishReason());
+
+    AiAdvisorTurn failedTurn = new AiAdvisorTurn();
+    failedTurn.setUserPrompt("Fail case");
+    session.addTurn(failedTurn);
+    String failReqId = session.beginRequest(failedTurn);
+    AiAdvisorSessionPane.completeTurnModel(
+        session, failReqId, failedTurn, null, new HopException("Rate limit exceeded"));
+    assertFalse(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.FAILED, failedTurn.getRequestState());
+    assertTrue(failedTurn.getErrorMessage().contains("Rate limit"));
+  }
+
+  @Test
+  void staleRequestCompletionDoesNotOverwriteNewerActiveTurn() {
+    AiAdvisorSession session = new AiAdvisorSession();
+    AiAdvisorTurn firstTurn = new AiAdvisorTurn();
+    firstTurn.setUserPrompt("first");
+    session.addTurn(firstTurn);
+    String firstReqId = session.beginRequest(firstTurn);
+
+    AiAdvisorTurn secondTurn = new AiAdvisorTurn();
+    secondTurn.setUserPrompt("second");
+    session.addTurn(secondTurn);
+    String secondReqId = session.beginRequest(secondTurn);
+
+    AiAdvisorResponse lateResponse = new AiAdvisorResponse();
+    lateResponse.setMarkdownAdvice("Stale response");
+    AiAdvisorSessionPane.completeTurnModel(session, firstReqId, firstTurn, lateResponse, null);
+
+    // Request 2 must still be working and unmodified.
+    assertTrue(session.isWorking());
+    assertEquals(secondReqId, session.getActiveRequestId());
+    assertEquals(AiAdvisorTurn.RequestState.WORKING, secondTurn.getRequestState());
+    assertTrue(firstTurn.getAssistantAdvice().isEmpty());
+
+    AiAdvisorResponse activeResponse = new AiAdvisorResponse();
+    activeResponse.setMarkdownAdvice("Fresh response");
+    AiAdvisorSessionPane.completeTurnModel(session, secondReqId, secondTurn, activeResponse, null);
+    assertFalse(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.SUCCESS, secondTurn.getRequestState());
+    assertEquals("Fresh response", secondTurn.getAssistantAdvice());
+  }
+
+  @Test
+  void storeRemoveCancelsAndInterruptsActiveSessionWorker() throws Exception {
+    AiAdvisorSessionStore store = new AiAdvisorSessionStore();
+    AiAdvisorSession session = new AiAdvisorSession();
+    AiAdvisorTurn turn = new AiAdvisorTurn();
+    turn.setUserPrompt("long running");
+    session.addTurn(turn);
+    store.add(session);
+
+    String requestId = session.beginRequest(turn);
+    CountDownLatch started = new CountDownLatch(1);
+    AtomicBoolean interrupted = new AtomicBoolean(false);
+    Thread worker =
+        new Thread(
+            () -> {
+              started.countDown();
+              try {
+                Thread.sleep(5000L);
+              } catch (InterruptedException e) {
+                interrupted.set(true);
+                Thread.currentThread().interrupt();
+              }
+            });
+    worker.start();
+    session.attachWorkerThread(requestId, worker);
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+
+    store.remove(session.getId());
+    worker.join(2000L);
+    assertTrue(interrupted.get());
+    assertTrue(session.isCancelledFor(requestId));
+
+    AiAdvisorSessionPane.completeTurnModel(
+        session, requestId, turn, null, new HopException("AI request was cancelled"));
+    assertFalse(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.CANCELLED, turn.getRequestState());
+    assertNull(turn.getErrorMessage());
+    assertFalse(session.getStatusMessage().isBlank());
+  }
+
+  @Test
+  void crossViewStoreRefreshRunsWhenFloatingDialogClosesAndIgnoresStaleRequests() {
+    AiAdvisorSessionStore store = new AiAdvisorSessionStore();
+    AiAdvisorSession session = new AiAdvisorSession();
+    AiAdvisorTurn turn = new AiAdvisorTurn();
+    turn.setUserPrompt("Build flow");
+    session.addTurn(turn);
+    store.add(session);
+
+    AtomicBoolean dialogOpen = new AtomicBoolean(true);
+    AtomicBoolean dialogWidgetTouched = new AtomicBoolean(false);
+    AtomicBoolean survivingViewRefreshed = new AtomicBoolean(false);
+    store.addListener(
+        () -> {
+          if (!session.isWorking()
+              && turn.getRequestState() == AiAdvisorTurn.RequestState.SUCCESS) {
+            survivingViewRefreshed.set(true);
+          }
+        });
+
+    IAiAdvisorWorkbenchHost closedDialogHost =
+        new IAiAdvisorWorkbenchHost() {
+          @Override
+          public org.apache.hop.ui.hopgui.HopGui getHopGui() {
+            return null;
+          }
+
+          @Override
+          public org.eclipse.swt.widgets.Shell getShell() {
+            return null;
+          }
+
+          @Override
+          public org.eclipse.swt.widgets.Display getDisplay() {
+            return null;
+          }
+
+          @Override
+          public Variables getVariables() {
+            return new Variables();
+          }
+
+          @Override
+          public org.apache.hop.metadata.api.IHopMetadataProvider getMetadataProvider() {
+            return null;
+          }
+
+          @Override
+          public void activate() {}
+
+          @Override
+          public void asyncExec(Runnable runnable) {
+            if (dialogOpen.get()) {
+              runnable.run();
+            }
+          }
+        };
+
+    String req1 = session.beginRequest(turn);
+    dialogOpen.set(false);
+    AiAdvisorResponse response = new AiAdvisorResponse();
+    response.setMarkdownAdvice("Done.");
+    AiAdvisorSessionPane.completeTurnModel(session, req1, turn, response, null);
+    AiAdvisorSessionPane.dispatchCompletionUi(
+        closedDialogHost, Runnable::run, store, session, req1, () -> dialogWidgetTouched.set(true));
+
+    assertFalse(dialogWidgetTouched.get());
+    assertTrue(survivingViewRefreshed.get());
+    assertEquals("", session.getStatusMessage());
+
+    // Start req2 and dispatch stale req1 completion; neither store listener nor host refresh fires.
+    AiAdvisorTurn turn2 = new AiAdvisorTurn();
+    turn2.setUserPrompt("Second request");
+    session.addTurn(turn2);
+    String req2 = session.beginRequest(turn2);
+    assertEquals(AiAdvisorTurn.RequestState.WORKING, turn2.getRequestState());
+    survivingViewRefreshed.set(false);
+    dialogOpen.set(true);
+
+    AiAdvisorSessionPane.completeTurnModel(session, req1, turn, response, null);
+    assertEquals("Sending…", session.getStatusMessage());
+    AiAdvisorSessionPane.dispatchCompletionUi(
+        closedDialogHost,
+        runnable -> {
+          if (req2.equals(session.getActiveRequestId())) {
+            runnable.run();
+          }
+        },
+        store,
+        session,
+        req1,
+        () -> {
+          if (req1.equals(session.getActiveRequestId())) {
+            dialogWidgetTouched.set(true);
+          }
+        });
+    assertFalse(survivingViewRefreshed.get());
+    assertFalse(dialogWidgetTouched.get());
+    assertTrue(session.isWorking());
+    assertEquals(AiAdvisorTurn.RequestState.WORKING, turn2.getRequestState());
   }
 }

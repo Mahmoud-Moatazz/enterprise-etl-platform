@@ -130,10 +130,28 @@ public class AiAdvisorTranscriptPanel extends Composite {
               formatUsage(
                   turn.getInputTokenCount(), turn.getOutputTokenCount(), turn.getDurationMs()));
           appendBody(responseBlock, Role.ASSISTANT, turn.getAssistantAdvice());
+        } else if (turn.getRequestState()
+            == org.apache.hop.ai.session.AiAdvisorTurn.RequestState.CANCELLED) {
+          responseBlock = appendBlock(Role.SYSTEM);
+          appendNote(
+              responseBlock,
+              Role.SYSTEM,
+              BaseMessages.getString(PKG, "AiAdvisor.Status.Cancelled"));
+        } else if (turn.getRequestState()
+                == org.apache.hop.ai.session.AiAdvisorTurn.RequestState.SUCCESS
+            && (turn.getProposals() == null || turn.getProposals().isEmpty())
+            && !turn.isProposalBlockPresent()) {
+          responseBlock = appendBlock(Role.ERROR);
+          appendNote(
+              responseBlock, Role.ERROR, "No response content was received from the AI provider.");
         }
         if (turn.getProposals() != null && !turn.getProposals().isEmpty()) {
           if (responseBlock == null) {
             responseBlock = appendBlock(Role.ASSISTANT);
+          }
+          if (turn.getProposalParseErrors() != null && !turn.getProposalParseErrors().isEmpty()) {
+            appendNote(
+                responseBlock, Role.ERROR, formatParseErrorSummary(turn.getProposalParseErrors()));
           }
           int turnIndex = i;
           appendReviewButton(
@@ -148,6 +166,10 @@ public class AiAdvisorTranscriptPanel extends Composite {
               responseBlock,
               Role.ASSISTANT,
               BaseMessages.getString(PKG, "AiAdvisor.Review.Dropped"));
+          if (turn.getProposalParseErrors() != null && !turn.getProposalParseErrors().isEmpty()) {
+            appendNote(
+                responseBlock, Role.ERROR, formatParseErrorSummary(turn.getProposalParseErrors()));
+          }
         }
         if (turn.getAppliedSummaries() != null && !turn.getAppliedSummaries().isEmpty()) {
           Composite block = appendBlock(Role.SYSTEM);
@@ -294,6 +316,21 @@ public class AiAdvisorTranscriptPanel extends Composite {
     }
     long totalSeconds = Math.round(durationMs / 1000.0);
     return (totalSeconds / 60) + " m " + String.format("%02d", totalSeconds % 60) + " s";
+  }
+
+  static String formatParseErrorSummary(List<String> errors) {
+    if (errors == null || errors.isEmpty()) {
+      return "";
+    }
+    StringBuilder summary =
+        new StringBuilder(
+            BaseMessages.getString(PKG, "AiAdvisor.Review.ParseErrors.Header", errors.size()));
+    for (String error : errors) {
+      if (error != null && !error.isBlank()) {
+        summary.append("\n• ").append(error.trim());
+      }
+    }
+    return summary.toString();
   }
 
   private void appendNote(Composite block, Role role, String text) {

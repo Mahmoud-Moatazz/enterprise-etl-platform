@@ -19,17 +19,28 @@ package org.apache.hop.ai.advisors.pipeline;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.net.URL;
+import java.util.List;
+import java.util.Map;
 import org.apache.hop.ai.advisor.AiAdvisorMetadataSelection;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.discovery.TransformDiscoveryService;
 import org.apache.hop.ai.engine.AiAdvisorMetadataContextTest.TestMetadataProvider;
 import org.apache.hop.ai.metadata.AiProvider;
 import org.apache.hop.ai.providers.OpenAiProvider;
+import org.apache.hop.core.database.DatabaseMeta;
 import org.apache.hop.core.gui.Point;
+import org.apache.hop.core.plugins.Plugin;
+import org.apache.hop.core.plugins.TransformPluginType;
 import org.apache.hop.core.variables.Variables;
+import org.apache.hop.metadata.serializer.memory.MemoryMetadataProvider;
 import org.apache.hop.pipeline.PipelineHopMeta;
 import org.apache.hop.pipeline.PipelineMeta;
+import org.apache.hop.pipeline.transform.ITransformMeta;
 import org.apache.hop.pipeline.transform.TransformMeta;
 import org.apache.hop.pipeline.transforms.dummy.DummyMeta;
 import org.junit.jupiter.api.Test;
@@ -142,6 +153,78 @@ class PipelineAiContextBuilderTest {
     assertFalse(prompt.contains("Available transform plugins JSON"));
     assertFalse(prompt.contains("Available metadata types JSON"));
     assertFalse(prompt.contains("Available database plugins JSON"));
+  }
+
+  @Test
+  void followUpIncludesRelevantDiscoveredCandidatesWhenPromptDescribesTransforms()
+      throws Exception {
+    Plugin dummyPlugin =
+        new Plugin(
+            new String[] {"Dummy"},
+            TransformPluginType.class,
+            ITransformMeta.class,
+            "Flow",
+            "Dummy (do nothing)",
+            "Pass rows through unchanged for verification",
+            "",
+            false,
+            true,
+            Map.of(),
+            List.of(),
+            null,
+            new String[] {"dummy", "verify"},
+            (URL) null,
+            false);
+    TransformDiscoveryService discovery =
+        new TransformDiscoveryService(() -> List.of(dummyPlugin), p -> null);
+
+    PipelineMeta pipelineMeta = new PipelineMeta();
+    pipelineMeta.setName("demo");
+    AiAdvisorRequest request = new AiAdvisorRequest();
+    request.setUserPrompt("Add a Dummy transform for verification");
+    request.setArtifact(pipelineMeta);
+    request.setVariables(new Variables());
+    request.setFollowUp(true);
+    request.getInclusions().put(AiAdvisorInclusions.CATALOG, true);
+
+    String prompt = PipelineAiContextBuilder.buildUserPrompt(pipelineMeta, request, discovery);
+    assertFalse(prompt.contains("Available transform plugins JSON"));
+    assertTrue(prompt.contains("Relevant discovered transforms JSON"));
+    assertTrue(prompt.contains("\"id\":\"Dummy\""));
+  }
+
+  @Test
+  void includesConfiguredDatabaseConnectionsWithoutCredentialsOnFirstAndFollowUpTurns()
+      throws Exception {
+    MemoryMetadataProvider metadata = new MemoryMetadataProvider();
+    DatabaseMeta db = mock(DatabaseMeta.class);
+    when(db.getName()).thenReturn("CRM_DB");
+    when(db.getPluginId()).thenReturn("POSTGRESQL");
+    when(db.getPluginName()).thenReturn("PostgreSQL");
+    when(db.getAccessTypeDesc()).thenReturn("Native");
+    when(db.getHostname()).thenReturn("pg.internal");
+    when(db.getPort()).thenReturn("5432");
+    when(db.getDatabaseName()).thenReturn("crm");
+    when(db.getUsername()).thenReturn("crm_hidden_user");
+    when(db.getPassword()).thenReturn("crm_secret_password");
+    metadata.getSerializer(DatabaseMeta.class).save(db);
+
+    PipelineMeta pipelineMeta = new PipelineMeta();
+    pipelineMeta.setName("demo");
+    AiAdvisorRequest request = new AiAdvisorRequest();
+    request.setUserPrompt("What next?");
+    request.setArtifact(pipelineMeta);
+    request.setVariables(new Variables());
+    request.setMetadataProvider(metadata);
+    request.setFollowUp(true);
+    request.getInclusions().put(AiAdvisorInclusions.CATALOG, true);
+
+    String prompt = PipelineAiContextBuilder.buildUserPrompt(pipelineMeta, request);
+    assertTrue(prompt.contains("Configured database connections JSON"));
+    assertTrue(prompt.contains("CRM_DB"));
+    assertTrue(prompt.contains("POSTGRESQL"));
+    assertFalse(prompt.contains("crm_secret_password"));
+    assertFalse(prompt.contains("crm_hidden_user"));
   }
 
   @Test

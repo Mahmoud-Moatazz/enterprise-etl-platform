@@ -17,10 +17,11 @@
 
 package org.apache.hop.ai.engine;
 
+import dev.langchain4j.model.output.FinishReason;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
-/** Text plus optional provider usage from one chat completion. */
+/** Text plus optional provider usage and finish metadata from one chat completion. */
 @Getter
 @AllArgsConstructor
 public final class AiChatResult {
@@ -28,4 +29,11 @@ public final class AiChatResult {
   private final Integer inputTokenCount;
   private final Integer outputTokenCount;
   private final long durationMs;
+  private final FinishReason finishReason;
+  private final boolean hasThinking;
+
+  public AiChatResult(
+      String text, Integer inputTokenCount, Integer outputTokenCount, long durationMs) {
+    this(text, inputTokenCount, outputTokenCount, durationMs, null, false);
+  }
 }

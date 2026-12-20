@@ -17,10 +17,12 @@
 
 package org.apache.hop.ai.engine;
 
+import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.output.TokenUsage;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,6 +39,12 @@ import org.apache.hop.pipeline.transforms.languagemodelchat.internals.LanguageMo
 
 /** Maps {@link AiProvider} metadata onto Language Model Chat and runs a completion. */
 public final class AiChatFactory {
+
+  static final int DEFAULT_INTERACTIVE_MAX_RETRIES = 0;
+  static final int MAX_INTERACTIVE_MAX_RETRIES = 1;
+  static final int DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS = 8192;
+  private static final String ENV_AI_MAX_RETRIES = "HOP_AI_MAX_RETRIES";
+  private static final String ENV_AI_MAX_OUTPUT_TOKENS = "HOP_AI_MAX_OUTPUT_TOKENS";
 
   private static final String HEALTH_SYSTEM =
       "You are a health-check endpoint. Reply with exactly OK and nothing else.";
@@ -57,7 +65,79 @@ public final class AiChatFactory {
     meta.setDefault();
     meta.setMock(false);
     applyConnection(meta, provider, variables, true);
+    applyInteractiveLimits(meta, variables);
     return meta;
+  }
+
+  static void applyInteractiveLimits(LanguageModelChatMeta meta, IVariables variables) {
+    int maxRetries = resolveInteractiveMaxRetries(variables);
+    Integer configuredMaxTokens = resolveConfiguredMaxOutputTokens(variables);
+    int effectiveMaxTokens =
+        configuredMaxTokens != null ? configuredMaxTokens : DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS;
+    meta.setOpenAiMaxRetries(maxRetries);
+    if (meta.getOpenAiMaxTokens() == null) {
+      meta.setOpenAiMaxTokens(effectiveMaxTokens);
+    } else if (configuredMaxTokens != null) {
+      meta.setOpenAiMaxTokens(configuredMaxTokens);
+    }
+    meta.setMistralMaxRetries(maxRetries);
+    if (meta.getMistralMaxTokens() == null) {
+      meta.setMistralMaxTokens(effectiveMaxTokens);
+    } else if (configuredMaxTokens != null) {
+      meta.setMistralMaxTokens(configuredMaxTokens);
+    }
+    meta.setOllamaMaxRetries(maxRetries);
+    meta.setAnthropicMaxRetries(maxRetries);
+    if (configuredMaxTokens != null) {
+      meta.setAnthropicMaxTokens(configuredMaxTokens);
+    } else if (meta.getAnthropicMaxTokens() == null
+        || meta.getAnthropicMaxTokens() < DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS) {
+      meta.setAnthropicMaxTokens(DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS);
+    }
+  }
+
+  static int resolveInteractiveMaxRetries(IVariables variables) {
+    String raw = readSetting(variables, ENV_AI_MAX_RETRIES);
+    if (Utils.isEmpty(raw)) {
+      return DEFAULT_INTERACTIVE_MAX_RETRIES;
+    }
+    try {
+      int parsed = Integer.parseInt(raw.trim());
+      if (parsed < 0) {
+        return 0;
+      }
+      return Math.min(parsed, MAX_INTERACTIVE_MAX_RETRIES);
+    } catch (NumberFormatException e) {
+      return DEFAULT_INTERACTIVE_MAX_RETRIES;
+    }
+  }
+
+  static int resolveInteractiveMaxOutputTokens(IVariables variables) {
+    Integer configured = resolveConfiguredMaxOutputTokens(variables);
+    return configured != null ? configured : DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS;
+  }
+
+  static Integer resolveConfiguredMaxOutputTokens(IVariables variables) {
+    String raw = readSetting(variables, ENV_AI_MAX_OUTPUT_TOKENS);
+    if (Utils.isEmpty(raw)) {
+      return null;
+    }
+    try {
+      int parsed = Integer.parseInt(raw.trim());
+      return parsed > 0 ? parsed : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static String readSetting(IVariables variables, String name) {
+    if (variables != null) {
+      String fromVars = variables.getVariable(name);
+      if (!Utils.isEmpty(fromVars)) {
+        return fromVars;
+      }
+    }
+    return System.getenv(name);
   }
 
   /**
@@ -233,20 +313,28 @@ public final class AiChatFactory {
     try {
       ChatResponse response = facade.chat(messages);
       long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-      String text =
-          response != null && response.aiMessage() != null ? response.aiMessage().text() : "";
-      TokenUsage usage = response != null ? response.tokenUsage() : null;
-      return new AiChatResult(
-          text == null ? "" : text,
-          positive(usage != null ? usage.inputTokenCount() : null),
-          positive(usage != null ? usage.outputTokenCount() : null),
-          durationMs);
+      return toChatResult(response, durationMs);
     } catch (Exception e) {
       throw new HopException("AI request failed: " + e.getMessage(), e);
     } catch (Error e) {
       // ServiceConfigurationError (langchain4j SPI) is an Error, not an Exception.
       throw new HopException("AI request failed: " + e.getMessage(), e);
     }
+  }
+
+  static AiChatResult toChatResult(ChatResponse response, long durationMs) {
+    AiMessage aiMessage = response != null ? response.aiMessage() : null;
+    String text = aiMessage != null && aiMessage.text() != null ? aiMessage.text() : "";
+    boolean hasThinking = aiMessage != null && !Utils.isEmpty(aiMessage.thinking());
+    FinishReason finishReason = response != null ? response.finishReason() : null;
+    TokenUsage usage = response != null ? response.tokenUsage() : null;
+    return new AiChatResult(
+        text,
+        positive(usage != null ? usage.inputTokenCount() : null),
+        positive(usage != null ? usage.outputTokenCount() : null),
+        durationMs,
+        finishReason,
+        hasThinking);
   }
 
   static Integer positive(Integer value) {

@@ -181,11 +181,15 @@ public class AiAdvisorPerspective implements IHopPerspective, IAiAdvisorWorkbenc
   public void asyncExec(Runnable runnable) {
     Display display = hopGui.getDisplay();
     if (display == null || display.isDisposed()) {
+      org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+          "Skipped AI perspective UI callback because display is null or disposed.");
       return;
     }
     display.asyncExec(
         () -> {
           if (workbench == null || workbench.isDisposed()) {
+            org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+                "Skipped AI perspective UI callback because workbench is disposed.");
             return;
           }
           runnable.run();

@@ -18,12 +18,14 @@
 package org.apache.hop.ai.advisors.pipeline;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import org.apache.hop.ai.advisor.AiAdvisorPrompt;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
 import org.apache.hop.ai.config.HopAiConfigSingleton;
+import org.apache.hop.ai.discovery.DatabaseConnectionDiscoveryService;
+import org.apache.hop.ai.discovery.TransformDiscoveryService;
+import org.apache.hop.ai.discovery.TransformSearchMatch;
 import org.apache.hop.ai.engine.AiAdvisorMetadataContext;
 import org.apache.hop.ai.engine.AiCheckResultsSerializer;
 import org.apache.hop.ai.engine.AiM2PromptSupport;
@@ -31,9 +33,6 @@ import org.apache.hop.ai.engine.AiPromptLoader;
 import org.apache.hop.ai.engine.AiTextUtil;
 import org.apache.hop.core.ICheckResult;
 import org.apache.hop.core.exception.HopException;
-import org.apache.hop.core.plugins.IPlugin;
-import org.apache.hop.core.plugins.PluginRegistry;
-import org.apache.hop.core.plugins.TransformPluginType;
 import org.apache.hop.core.util.Utils;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
@@ -71,6 +70,12 @@ public final class PipelineAiContextBuilder {
 
   static String buildUserPrompt(PipelineMeta pipelineMeta, AiAdvisorRequest request)
       throws HopException {
+    return buildUserPrompt(pipelineMeta, request, TransformDiscoveryService.getDefault());
+  }
+
+  static String buildUserPrompt(
+      PipelineMeta pipelineMeta, AiAdvisorRequest request, TransformDiscoveryService discovery)
+      throws HopException {
     IVariables variables = request.getVariables();
     IHopMetadataProvider metadataProvider = request.getMetadataProvider();
     boolean includeFull = !request.isFollowUp();
@@ -90,7 +95,7 @@ public final class PipelineAiContextBuilder {
       if (request.inclusionEnabled(AiAdvisorInclusions.CATALOG)) {
         prompt
             .append("Available transform plugins JSON:\n")
-            .append(serializeTransformCatalog())
+            .append(discovery.toCatalogSummaryJson(MAX_CATALOG_ENTRIES))
             .append("\n\n");
       }
       if (request.inclusionEnabled(AiAdvisorInclusions.XML)
@@ -109,6 +114,14 @@ public final class PipelineAiContextBuilder {
                 AiTextUtil.redactSecrets(
                     AiTextUtil.truncate(request.getLogExcerpt(), MAX_LOG_CHARS)))
             .append("\n\n");
+      }
+    }
+    if (request.inclusionEnabled(AiAdvisorInclusions.CATALOG)) {
+      appendDiscoveredCandidates(prompt, request.getUserPrompt(), discovery);
+      IHopMetadataProvider resolvedMetadata =
+          metadataProvider != null ? metadataProvider : pipelineMeta.getMetadataProvider();
+      if (resolvedMetadata != null) {
+        appendConfiguredDatabaseConnections(prompt, resolvedMetadata, variables);
       }
     }
     AiAdvisorMetadataContext.appendToPrompt(prompt, request);
@@ -204,33 +217,36 @@ public final class PipelineAiContextBuilder {
     return json.toString();
   }
 
-  static String serializeTransformCatalog() {
-    StringBuilder json = new StringBuilder();
-    json.append("{\"transforms\":[");
-    PluginRegistry registry = PluginRegistry.getInstance();
-    List<IPlugin> plugins = new ArrayList<>(registry.getPlugins(TransformPluginType.class));
-    plugins.sort(
-        Comparator.comparing(
-                IPlugin::getCategory, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
-            .thenComparing(IPlugin::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
-    int count = 0;
-    for (IPlugin plugin : plugins) {
-      if (count >= MAX_CATALOG_ENTRIES) {
-        break;
-      }
-      if (plugin.getIds() == null || plugin.getIds().length == 0) {
-        continue;
-      }
-      if (count > 0) {
-        json.append(',');
-      }
-      json.append("{\"id\":").append(AiTextUtil.jsonString(plugin.getIds()[0]));
-      json.append(",\"name\":").append(AiTextUtil.jsonString(plugin.getName()));
-      json.append(",\"category\":").append(AiTextUtil.jsonString(plugin.getCategory()));
-      json.append('}');
-      count++;
+  static void appendDiscoveredCandidates(
+      StringBuilder prompt, String userPrompt, TransformDiscoveryService discovery) {
+    if (Utils.isEmpty(userPrompt) || discovery == null) {
+      return;
     }
-    json.append("]}");
-    return json.toString();
+    List<TransformSearchMatch> matches = discovery.discoverForPrompt(userPrompt, 12);
+    if (!matches.isEmpty()) {
+      prompt
+          .append("Relevant discovered transforms JSON:\n")
+          .append(discovery.toSearchResultsJson(matches))
+          .append("\n\n");
+    }
+  }
+
+  static void appendConfiguredDatabaseConnections(
+      StringBuilder prompt, IHopMetadataProvider metadataProvider, IVariables variables) {
+    if (prompt == null || metadataProvider == null) {
+      return;
+    }
+    DatabaseConnectionDiscoveryService dbDiscovery =
+        new DatabaseConnectionDiscoveryService(metadataProvider, variables);
+    if (!dbDiscovery.listConnections().getConnections().isEmpty()) {
+      prompt
+          .append("Configured database connections JSON:\n")
+          .append(dbDiscovery.toConnectionNamesSummaryJson())
+          .append("\n\n");
+    }
+  }
+
+  static String serializeTransformCatalog() {
+    return TransformDiscoveryService.getDefault().toCatalogSummaryJson(MAX_CATALOG_ENTRIES);
   }
 }

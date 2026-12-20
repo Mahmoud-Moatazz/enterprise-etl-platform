@@ -92,6 +92,10 @@ public class AiAdvisorSessionStore {
   }
 
   public void remove(String sessionId) {
+    AiAdvisorSession target = find(sessionId);
+    if (target != null) {
+      target.requestCancel();
+    }
     sessions.removeIf(session -> session.getId().equals(sessionId));
     if (Objects.equals(activeSessionId, sessionId)) {
       activeSessionId = sessions.isEmpty() ? null : sessions.get(sessions.size() - 1).getId();

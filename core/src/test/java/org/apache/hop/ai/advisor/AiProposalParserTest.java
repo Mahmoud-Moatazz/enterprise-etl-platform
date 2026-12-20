@@ -428,6 +428,7 @@ class AiProposalParserTest {
     AiAdvisorResponse r1 = AiProposalParser.parse(malformedJsonBlock);
     assertTrue(r1.isProposalBlockPresent());
     assertTrue(r1.getProposals().isEmpty());
+    assertFalse(r1.getProposalParseErrors().isEmpty());
     assertTrue(r1.getMarkdownAdvice().contains("Guidance before."));
 
     String invalidExplicitStructure =
@@ -441,6 +442,9 @@ class AiProposalParserTest {
     AiAdvisorResponse r2 = AiProposalParser.parse(invalidExplicitStructure);
     assertTrue(r2.isProposalBlockPresent());
     assertTrue(r2.getProposals().isEmpty());
+    assertEquals(2, r2.getProposalParseErrors().size());
+    assertTrue(r2.getProposalParseErrors().get(0).contains("#1"));
+    assertTrue(r2.getProposalParseErrors().get(1).contains("#2"));
     assertTrue(r2.getMarkdownAdvice().contains("Keep this text."));
 
     String invalidWrapperType =
@@ -452,5 +456,142 @@ class AiProposalParserTest {
     AiAdvisorResponse r3 = AiProposalParser.parse(invalidWrapperType);
     assertTrue(r3.isProposalBlockPresent());
     assertTrue(r3.getProposals().isEmpty());
+    assertFalse(r3.getProposalParseErrors().isEmpty());
+  }
+
+  @Test
+  void preservesValidProposalsWhileRecordingDiagnosticsForInvalidArrayElement() {
+    String raw =
+        """
+        Here are the 6 pipeline changes.
+
+        ```hop_proposals
+        {
+          "proposals": [
+            {"type":"ADD_TRANSFORM","description":"Read Input","parameters":{"transformPluginId":"Dummy","name":"ReadInput"}},
+            {"type":"ADD_TRANSFORM","description":"Sort Rows","parameters":{"transformPluginId":"Dummy","name":"SortRows"}},
+            {"type":"ADD_TRANSFORM","description":"Deduplicate Customers","parameters":"not-an-object"},
+            {"type":"ADD_TRANSFORM","description":"Standardize Phone","parameters":{"transformPluginId":"Dummy","name":"StandardizePhone"}},
+            {"type":"ADD_TRANSFORM","description":"Add Constants","parameters":{"transformPluginId":"Dummy","name":"AddConstants"}},
+            {"type":"ADD_TRANSFORM","description":"Write Output","parameters":{"transformPluginId":"Dummy","name":"WriteOutput"}}
+          ]
+        }
+        ```
+        """;
+
+    AiAdvisorResponse response = AiProposalParser.parse(raw);
+
+    assertTrue(response.isProposalBlockPresent());
+    assertEquals(5, response.getProposals().size());
+    assertEquals(1, response.getProposalParseErrors().size());
+    String error = response.getProposalParseErrors().get(0);
+    assertTrue(error.contains("#3"), error);
+    assertTrue(error.contains("Deduplicate Customers"), error);
+    assertTrue(error.contains("'parameters' must be a JSON object"), error);
+
+    String xmlRaw =
+        """
+        <hop_proposals>
+        {"proposals":[
+          {"type":"ADD_TRANSFORM","description":"Stage","parameters":{"transformPluginId":"Dummy","name":"Stage"}},
+          {"description":"Broken entry"}
+        ]}
+        </hop_proposals>
+        """;
+    AiAdvisorResponse xmlResponse = AiProposalParser.parse(xmlRaw);
+    assertTrue(xmlResponse.isProposalBlockPresent());
+    assertEquals(1, xmlResponse.getProposals().size());
+    assertEquals(1, xmlResponse.getProposalParseErrors().size());
+    assertTrue(xmlResponse.getProposalParseErrors().get(0).contains("#2"));
+  }
+
+  @Test
+  void recordsDiagnosticsForGenericFencedAndUnfencedJsonWithMalformedElement() {
+    String fencedGeneric =
+        """
+        Suggested change:
+
+        ```json
+        {
+          "proposals": [
+            {
+              "type": "ADD_TRANSFORM",
+              "description": "Step A",
+              "parameters": {
+                "transformPluginId": "Dummy",
+                "name": "StepA"
+              }
+            },
+            {
+              "malformed": true
+            }
+          ]
+        }
+        ```
+        """;
+    AiAdvisorResponse fencedResponse = AiProposalParser.parse(fencedGeneric);
+    assertTrue(fencedResponse.isProposalBlockPresent());
+    assertEquals(1, fencedResponse.getProposals().size());
+    assertEquals("StepA", fencedResponse.getProposals().get(0).parameter("name"));
+    assertEquals(1, fencedResponse.getProposalParseErrors().size());
+    assertTrue(fencedResponse.getProposalParseErrors().get(0).contains("#2"));
+
+    String unfencedGeneric =
+        """
+        Here are the updates:
+
+        {
+          "proposals": [
+            {
+              "type": "ADD_TRANSFORM",
+              "parameters": {
+                "transformPluginId": "Dummy",
+                "name": "StepA"
+              }
+            },
+            {
+              "malformed": true
+            }
+          ]
+        }
+
+        End of response.
+        """;
+    AiAdvisorResponse unfencedResponse = AiProposalParser.parse(unfencedGeneric);
+    assertTrue(unfencedResponse.isProposalBlockPresent());
+    assertEquals(1, unfencedResponse.getProposals().size());
+    assertEquals("StepA", unfencedResponse.getProposals().get(0).parameter("name"));
+    assertEquals(1, unfencedResponse.getProposalParseErrors().size());
+    assertTrue(unfencedResponse.getMarkdownAdvice().contains("End of response."));
+
+    String unfencedMissingParams =
+        """
+        {
+          "proposals": [
+            { "type": "ADD_TRANSFORM", "name": "StepA" },
+            { "malformed": true }
+          ]
+        }
+        """;
+    AiAdvisorResponse missingParamsResponse = AiProposalParser.parse(unfencedMissingParams);
+    assertTrue(missingParamsResponse.isProposalBlockPresent());
+    assertTrue(missingParamsResponse.getProposals().isEmpty());
+    assertEquals(2, missingParamsResponse.getProposalParseErrors().size());
+
+    String unrelatedJson =
+        """
+        ```json
+        {
+          "proposals": [
+            { "title": "Q1 Budget", "type": "marketing" }
+          ]
+        }
+        ```
+        Also unrelated: {"malformed": true}
+        """;
+    AiAdvisorResponse unrelatedResponse = AiProposalParser.parse(unrelatedJson);
+    assertFalse(unrelatedResponse.isProposalBlockPresent());
+    assertTrue(unrelatedResponse.getProposals().isEmpty());
+    assertTrue(unrelatedResponse.getProposalParseErrors().isEmpty());
   }
 }

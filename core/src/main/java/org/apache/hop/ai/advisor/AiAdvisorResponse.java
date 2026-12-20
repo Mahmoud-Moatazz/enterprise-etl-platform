@@ -33,6 +33,9 @@ public class AiAdvisorResponse {
   /** True when the raw text contained a {@code hop_proposals} fence, even if it did not parse. */
   private boolean proposalBlockPresent;
 
+  /** Explicit diagnostics for proposal entries or blocks rejected during parsing. */
+  private List<String> proposalParseErrors = new ArrayList<>();
+
   /** Prompt tokens reported by the provider, if any. */
   private Integer inputTokenCount;
 
@@ -41,4 +44,7 @@ public class AiAdvisorResponse {
 
   /** Wall-clock time of the chat call in milliseconds. */
   private Long durationMs;
+
+  /** Finish reason reported by the provider, if any (e.g. STOP, LENGTH, CONTENT_FILTER). */
+  private String finishReason;
 }

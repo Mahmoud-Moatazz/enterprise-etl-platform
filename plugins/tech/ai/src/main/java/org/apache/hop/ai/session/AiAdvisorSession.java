@@ -63,10 +63,11 @@ public class AiAdvisorSession {
   private Map<String, List<String>> inclusionSelections = new LinkedHashMap<>();
   private final List<AiAdvisorTurn> turns = new ArrayList<>();
   private final List<String> pendingAppliedSummaries = new ArrayList<>();
-  private String statusMessage = "";
-  private boolean working;
+  private volatile String statusMessage = "";
+  private volatile boolean working;
   private volatile boolean cancelled;
   private volatile Thread workerThread;
+  private volatile String activeRequestId;
   private boolean artifactClosed;
   private String closedArtifactName = "";
   private transient BooleanSupplier artifactAliveCheck;
@@ -141,6 +142,124 @@ public class AiAdvisorSession {
 
   public void addTurn(AiAdvisorTurn turn) {
     turns.add(turn);
+  }
+
+  public synchronized String beginRequest(AiAdvisorTurn turn) {
+    String requestId = java.util.UUID.randomUUID().toString();
+    beginRequest(requestId, turn);
+    return requestId;
+  }
+
+  public synchronized void beginRequest(String requestId, AiAdvisorTurn turn) {
+    this.activeRequestId = requestId;
+    this.cancelled = false;
+    this.working = true;
+    this.statusMessage = "Sending…";
+    if (turn != null) {
+      turn.setRequestId(requestId);
+      turn.setRequestState(AiAdvisorTurn.RequestState.WORKING);
+      turn.setErrorMessage(null);
+    }
+  }
+
+  public boolean isCancelledFor(String requestId) {
+    if (cancelled) {
+      return true;
+    }
+    String current = activeRequestId;
+    return requestId != null && current != null && !requestId.equals(current);
+  }
+
+  public synchronized boolean completeRequestSuccess(
+      String requestId, AiAdvisorTurn turn, org.apache.hop.ai.advisor.AiAdvisorResponse response) {
+    return completeRequestSuccess(requestId, turn, response, "");
+  }
+
+  public synchronized boolean completeRequestSuccess(
+      String requestId,
+      AiAdvisorTurn turn,
+      org.apache.hop.ai.advisor.AiAdvisorResponse response,
+      String statusMessage) {
+    if (!matchesActiveOrUnbound(requestId)) {
+      return false;
+    }
+    this.working = false;
+    this.workerThread = null;
+    this.cancelled = false;
+    if (turn != null && response != null) {
+      turn.setAssistantAdvice(response.getMarkdownAdvice());
+      turn.setProposals(
+          response.getProposals() == null
+              ? new ArrayList<>()
+              : new ArrayList<>(response.getProposals()));
+      turn.setProposalParseErrors(
+          response.getProposalParseErrors() == null
+              ? new ArrayList<>()
+              : new ArrayList<>(response.getProposalParseErrors()));
+      turn.setProposalBlockPresent(response.isProposalBlockPresent());
+      turn.setInputTokenCount(response.getInputTokenCount());
+      turn.setOutputTokenCount(response.getOutputTokenCount());
+      turn.setDurationMs(response.getDurationMs());
+      turn.setFinishReason(response.getFinishReason());
+      turn.setErrorMessage(null);
+      turn.setRequestState(AiAdvisorTurn.RequestState.SUCCESS);
+    }
+    this.statusMessage = Const.NVL(statusMessage, "");
+    return true;
+  }
+
+  public synchronized boolean completeRequestFailure(
+      String requestId, AiAdvisorTurn turn, String errorMessage) {
+    return completeRequestFailure(requestId, turn, errorMessage, errorMessage);
+  }
+
+  public synchronized boolean completeRequestFailure(
+      String requestId, AiAdvisorTurn turn, String errorMessage, String statusMessage) {
+    if (!matchesActiveOrUnbound(requestId)) {
+      return false;
+    }
+    this.working = false;
+    this.workerThread = null;
+    this.cancelled = false;
+    this.statusMessage = Const.NVL(statusMessage, "");
+    if (turn != null) {
+      turn.setErrorMessage(errorMessage);
+      turn.setRequestState(AiAdvisorTurn.RequestState.FAILED);
+    }
+    return true;
+  }
+
+  public synchronized void attachWorkerThread(String requestId, Thread thread) {
+    if (requestId != null && requestId.equals(activeRequestId) && working) {
+      this.workerThread = thread;
+      if (cancelled && thread != null) {
+        thread.interrupt();
+      }
+    }
+  }
+
+  public synchronized boolean completeRequestCancelled(String requestId, AiAdvisorTurn turn) {
+    return completeRequestCancelled(requestId, turn, "");
+  }
+
+  public synchronized boolean completeRequestCancelled(
+      String requestId, AiAdvisorTurn turn, String statusMessage) {
+    if (!matchesActiveOrUnbound(requestId)) {
+      return false;
+    }
+    this.working = false;
+    this.workerThread = null;
+    this.cancelled = false;
+    this.statusMessage = Const.NVL(statusMessage, "");
+    if (turn != null) {
+      turn.setErrorMessage(null);
+      turn.setRequestState(AiAdvisorTurn.RequestState.CANCELLED);
+    }
+    return true;
+  }
+
+  private boolean matchesActiveOrUnbound(String requestId) {
+    return requestId == null || activeRequestId == null || requestId.equals(activeRequestId);
   }
 
   public void requestCancel() {

@@ -30,7 +30,7 @@ import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisor.AiAdvisorResponse;
 import org.apache.hop.ai.advisor.AiAdvisorScenario;
 import org.apache.hop.ai.advisor.AiProposal;
-import org.apache.hop.ai.advisor.AiProposalValidation;
+import org.apache.hop.ai.advisor.AiProposalBatchValidation;
 import org.apache.hop.ai.advisor.IAiAdvisor;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
 import org.apache.hop.ai.advisors.workflow.WorkflowAiAdvisor;
@@ -1177,81 +1177,255 @@ public class AiAdvisorSessionPane extends Composite {
     AiAdvisorTurn turn = new AiAdvisorTurn();
     turn.setUserPrompt(prompt);
     session.addTurn(turn);
-    session.setCancelled(false);
-    session.setWorking(true);
-    session.setStatusMessage(BaseMessages.getString(PKG, "AiAdvisor.Status.Working"));
-    wPrompt.setText("");
-    updateSendButton();
-    wlStatus.setText(session.getStatusMessage());
-    transcript.showSession(session, this::reviewProposalsForTurn);
-    store.fireChanged();
-
+    String requestId = session.beginRequest(turn);
     AiAdvisorSession target = session;
-    // Log widgets are SWT; read them on this UI thread before the background worker starts.
-    final String logExcerpt =
-        target.getLogSupplier() != null ? target.getLogSupplier().get() : null;
-    Thread worker =
-        BackgroundThreadFacade.start(
-            () -> {
-              try {
-                AiAdvisorResponse response =
-                    AiAdvisorEngine.advise(
-                        target,
-                        advisor,
-                        host.getVariables(),
-                        host.getMetadataProvider(),
-                        logExcerpt);
-                host.asyncExec(() -> completeTurn(target, turn, response, null));
-              } catch (Throwable t) {
-                if (t instanceof InterruptedException) {
-                  Thread.currentThread().interrupt();
+    try {
+      target.setStatusMessage(BaseMessages.getString(PKG, "AiAdvisor.Status.Working"));
+      wPrompt.setText("");
+      updateSendButton();
+      wlStatus.setText(target.getStatusMessage());
+      transcript.showSession(target, this::reviewProposalsForTurn);
+      store.fireChanged();
+
+      // Log widgets are SWT; read them on this UI thread before the background worker starts.
+      final String logExcerpt =
+          target.getLogSupplier() != null ? target.getLogSupplier().get() : null;
+      final org.eclipse.swt.widgets.Display sharedDisplay = resolveSharedDisplay();
+      final java.util.function.Consumer<Runnable> sharedUiDispatcher =
+          createSharedDisplayDispatcher(sharedDisplay);
+      Thread worker =
+          BackgroundThreadFacade.start(
+              () -> {
+                AiAdvisorResponse response = null;
+                Throwable failure = null;
+                try {
+                  response =
+                      AiAdvisorEngine.advise(
+                          target,
+                          requestId,
+                          advisor,
+                          host.getVariables(),
+                          host.getMetadataProvider(),
+                          logExcerpt);
+                } catch (Throwable t) {
+                  if (t instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                  }
+                  failure = t;
                 }
-                host.asyncExec(() -> completeTurn(target, turn, null, t));
-              }
-            },
-            "hop-ai-advisor");
-    target.setWorkerThread(worker);
+                completeTurnModel(target, requestId, turn, response, failure);
+                final Throwable uiError = failure;
+                dispatchCompletionUi(
+                    host,
+                    sharedUiDispatcher,
+                    store,
+                    target,
+                    requestId,
+                    () ->
+                        refreshTurnUi(
+                            target, requestId, turn, uiError, sharedUiDispatcher == null));
+              },
+              "hop-ai-advisor");
+      target.attachWorkerThread(requestId, worker);
+    } catch (Throwable setupError) {
+      completeTurnModel(target, requestId, turn, null, setupError);
+      refreshTurnUi(target, requestId, turn, setupError, true);
+    }
   }
 
-  private void completeTurn(
-      AiAdvisorSession target, AiAdvisorTurn turn, AiAdvisorResponse response, Throwable error) {
-    boolean cancelled = target.isCancelled();
-    target.setWorking(false);
-    target.setWorkerThread(null);
+  private org.eclipse.swt.widgets.Display resolveSharedDisplay() {
+    if (host != null && host.getDisplay() != null) {
+      return host.getDisplay();
+    }
+    if (!isDisposed()) {
+      return getDisplay();
+    }
+    return null;
+  }
+
+  static java.util.function.Consumer<Runnable> createSharedDisplayDispatcher(
+      org.eclipse.swt.widgets.Display display) {
+    if (display == null || display.isDisposed()) {
+      return null;
+    }
+    return runnable -> {
+      if (display.isDisposed()) {
+        org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+            "Skipped AI store UI notification because display is disposed.");
+        return;
+      }
+      display.asyncExec(
+          () -> {
+            if (display.isDisposed()) {
+              org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+                  "Skipped AI store UI notification because display disposed before execution.");
+              return;
+            }
+            runnable.run();
+          });
+    };
+  }
+
+  public static void dispatchCompletionUi(
+      IAiAdvisorWorkbenchHost host,
+      java.util.function.Consumer<Runnable> sharedUiDispatcher,
+      AiAdvisorSessionStore store,
+      AiAdvisorSession target,
+      String requestId,
+      Runnable hostRefresh) {
+    if (sharedUiDispatcher != null && store != null) {
+      sharedUiDispatcher.accept(
+          () -> {
+            if (isStaleRequest(target, requestId)) {
+              org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+                  "Skipped stale AI store notification [requestId="
+                      + Const.NVL(requestId, "-")
+                      + "]");
+              return;
+            }
+            store.fireChanged();
+          });
+    }
+    if (host != null && hostRefresh != null) {
+      host.asyncExec(hostRefresh);
+    }
+  }
+
+  public static void completeTurnModel(
+      AiAdvisorSession target,
+      String requestId,
+      AiAdvisorTurn turn,
+      AiAdvisorResponse response,
+      Throwable error) {
+    if (target == null) {
+      return;
+    }
+    boolean cancelled = target.isCancelledFor(requestId) || isCancellationThrowable(error);
     if (cancelled) {
-      target.setStatusMessage(BaseMessages.getString(PKG, "AiAdvisor.Status.Cancelled"));
-    } else if (error != null) {
+      String msg = BaseMessages.getString(PKG, "AiAdvisor.Status.Cancelled");
+      if (target.completeRequestCancelled(requestId, turn, msg)) {
+        org.apache.hop.core.logging.LogChannel.GENERAL.logMinimal(
+            "AI turn completed [requestId="
+                + Const.NVL(requestId, "-")
+                + ", session="
+                + target.getId()
+                + ", state=CANCELLED]");
+      }
+      return;
+    }
+    if (error != null) {
       String message = userVisibleError(error);
-      turn.setErrorMessage(message);
-      target.setStatusMessage(message);
-    } else if (response != null) {
-      turn.setAssistantAdvice(response.getMarkdownAdvice());
-      turn.setProposalBlockPresent(response.isProposalBlockPresent());
-      turn.setInputTokenCount(response.getInputTokenCount());
-      turn.setOutputTokenCount(response.getOutputTokenCount());
-      turn.setDurationMs(response.getDurationMs());
-      if (response.getProposals() != null) {
-        turn.getProposals().addAll(response.getProposals());
+      if (target.completeRequestFailure(requestId, turn, message, message)) {
+        org.apache.hop.core.logging.LogChannel.GENERAL.logError(
+            "AI turn completed [requestId="
+                + Const.NVL(requestId, "-")
+                + ", session="
+                + target.getId()
+                + ", state=FAILED]: "
+                + message);
       }
-      if (turn.getProposals().isEmpty()) {
-        target.setStatusMessage("");
-      } else {
-        target.setStatusMessage(BaseMessages.getString(PKG, "AiAdvisor.Status.WithProposals"));
+      return;
+    }
+    if (response != null) {
+      String statusMsg = resolveSuccessStatusMessage(response);
+      if (target.completeRequestSuccess(requestId, turn, response, statusMsg)) {
+        org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+            "AI turn completed [requestId="
+                + Const.NVL(requestId, "-")
+                + ", session="
+                + target.getId()
+                + ", state=SUCCESS, proposals="
+                + turn.getProposals().size()
+                + "]");
       }
+      return;
+    }
+    String missingMessage = "AI provider returned no response.";
+    if (target.completeRequestFailure(requestId, turn, missingMessage, missingMessage)) {
+      org.apache.hop.core.logging.LogChannel.GENERAL.logError(
+          "AI turn completed [requestId="
+              + Const.NVL(requestId, "-")
+              + ", session="
+              + target.getId()
+              + ", state=FAILED]: "
+              + missingMessage);
+    }
+  }
+
+  private static String resolveSuccessStatusMessage(AiAdvisorResponse response) {
+    if (response.getProposalParseErrors() != null && !response.getProposalParseErrors().isEmpty()) {
+      return BaseMessages.getString(PKG, "AiAdvisor.Status.WithProposalErrors");
+    }
+    if (response.getProposals() == null || response.getProposals().isEmpty()) {
+      return "";
+    }
+    return BaseMessages.getString(PKG, "AiAdvisor.Status.WithProposals");
+  }
+
+  private static boolean isStaleRequest(AiAdvisorSession target, String requestId) {
+    return requestId != null
+        && target != null
+        && target.getActiveRequestId() != null
+        && !requestId.equals(target.getActiveRequestId());
+  }
+
+  private void refreshTurnUi(
+      AiAdvisorSession target,
+      String requestId,
+      AiAdvisorTurn turn,
+      Throwable error,
+      boolean notifyStore) {
+    if (isDisposed()) {
+      org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+          "Skipped AI session pane refresh because composite is disposed [requestId="
+              + Const.NVL(requestId, "-")
+              + "]");
+      return;
+    }
+    if (isStaleRequest(target, requestId)) {
+      org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+          "Skipped stale AI UI refresh [requestId=" + requestId + "]");
+      return;
     }
     if (session == target) {
-      wlStatus.setText(Const.NVL(target.getStatusMessage(), ""));
-      transcript.showSession(target, this::reviewProposalsForTurn);
-      updateSendButton();
+      if (wlStatus != null && !wlStatus.isDisposed()) {
+        wlStatus.setText(Const.NVL(target.getStatusMessage(), ""));
+      }
+      if (transcript != null && !transcript.isDisposed()) {
+        transcript.showSession(target, this::reviewProposalsForTurn);
+      }
+      if (wSend != null && !wSend.isDisposed()) {
+        updateSendButton();
+      }
     }
-    store.fireChanged();
-    if (error != null && !cancelled) {
+    if (notifyStore && store != null) {
+      store.fireChanged();
+    }
+    if (error != null
+        && turn != null
+        && turn.getRequestState() == AiAdvisorTurn.RequestState.FAILED
+        && host != null
+        && host.getShell() != null
+        && !host.getShell().isDisposed()) {
       new ErrorDialog(
           host.getShell(),
           BaseMessages.getString(PKG, "AiAdvisor.Send.Error.Title"),
           BaseMessages.getString(PKG, "AiAdvisor.Send.Error.Message"),
           error);
     }
+  }
+
+  private static boolean isCancellationThrowable(Throwable error) {
+    for (Throwable current = error; current != null; current = current.getCause()) {
+      if (current instanceof InterruptedException) {
+        return true;
+      }
+      String message = current.getMessage();
+      if (message != null && "AI request was cancelled".equalsIgnoreCase(message.trim())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void reviewProposalsForTurn(int turnIndex) {
@@ -1282,21 +1456,34 @@ public class AiAdvisorSessionPane extends Composite {
             : new LinkedHashMap<>(session.getAttributes()));
     request.getAttributes().put(AiAdvisorRequest.ATTR_HOP_GUI, host.getHopGui());
 
-    List<AiProposalValidation> validation = advisor.validateProposals(request, proposals);
+    AiProposalBatchValidation batchValidation = advisor.validateProposalBatch(request, proposals);
+    if (turn.getProposalParseErrors() != null && !turn.getProposalParseErrors().isEmpty()) {
+      for (String parseError : turn.getProposalParseErrors()) {
+        batchValidation.getBatchErrors().add("Incomplete proposal response: " + parseError);
+      }
+    }
     AiAdvisorProposalReviewDialog reviewDialog =
         new AiAdvisorProposalReviewDialog(
             host.getShell(),
             proposals,
-            validation,
+            batchValidation,
             proposal -> {
               String custom = advisor.previewProposal(proposal);
               return !Utils.isEmpty(custom) ? custom : AiProposalPreview.format(proposal);
-            });
+            },
+            selected -> advisor.validateProposalBatch(request, selected));
     if (!reviewDialog.open()) {
+      return;
+    }
+    if (batchValidation.isApplyBlocked()) {
       return;
     }
     List<AiProposal> selected = reviewDialog.getSelectedProposals();
     if (selected.isEmpty()) {
+      return;
+    }
+    AiProposalBatchValidation selectedValidation = advisor.validateProposalBatch(request, selected);
+    if (selectedValidation != null && selectedValidation.isApplyBlocked()) {
       return;
     }
     if (!ensureArtifactValidBeforeApply(selectedAdvisorId(), request.getArtifact())) {

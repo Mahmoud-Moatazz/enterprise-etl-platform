@@ -23,10 +23,15 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.output.FinishReason;
+import dev.langchain4j.model.output.TokenUsage;
 import org.apache.hop.ai.metadata.AiProvider;
 import org.apache.hop.ai.providers.AnthropicProvider;
 import org.apache.hop.ai.providers.GrokProvider;
 import org.apache.hop.ai.providers.HuggingFaceProvider;
+import org.apache.hop.ai.providers.MistralProvider;
 import org.apache.hop.ai.providers.OllamaProvider;
 import org.apache.hop.ai.providers.OpenAiProvider;
 import org.apache.hop.core.exception.HopException;
@@ -256,5 +261,137 @@ class AiChatFactoryTest {
     assertEquals(0.3, AiChatFactory.parseTemperature("nope"));
     assertEquals(0.7, AiChatFactory.parseTemperature("0.7"));
     assertEquals(60, AiChatFactory.parseTimeout("60"));
+  }
+
+  @Test
+  void interactiveDefaultsBoundRetriesAndMaxTokensWithoutAffectingOverlay() throws Exception {
+    AiProvider provider = new AiProvider();
+    OpenAiProvider backend = new OpenAiProvider();
+    backend.setPluginId("openai");
+    provider.setName("openrouter");
+    provider.setProvider(backend);
+    provider.setApiKey("k");
+    provider.setModelName("test/model");
+
+    Variables vars = new Variables();
+    LanguageModelChatMeta interactive = AiChatFactory.toLanguageModelChatMeta(provider, vars);
+    assertEquals(AiChatFactory.DEFAULT_INTERACTIVE_MAX_RETRIES, interactive.getOpenAiMaxRetries());
+    assertEquals(
+        AiChatFactory.DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS, interactive.getOpenAiMaxTokens());
+
+    vars.setVariable("HOP_AI_MAX_RETRIES", "5");
+    vars.setVariable("HOP_AI_MAX_OUTPUT_TOKENS", "4096");
+    LanguageModelChatMeta bounded = AiChatFactory.toLanguageModelChatMeta(provider, vars);
+    assertEquals(AiChatFactory.MAX_INTERACTIVE_MAX_RETRIES, bounded.getOpenAiMaxRetries());
+    assertEquals(4096, bounded.getOpenAiMaxTokens());
+
+    MemoryMetadataProvider metadata = new MemoryMetadataProvider();
+    metadata.getSerializer(AiProvider.class).save(provider);
+    LanguageModelChatMeta transformSource = new LanguageModelChatMeta();
+    transformSource.setDefault();
+    transformSource.setOpenAiMaxRetries(7);
+    transformSource.setOpenAiMaxTokens(2048);
+
+    LanguageModelChatMeta overlaid =
+        AiChatFactory.overlayNamedProvider(transformSource, "openrouter", vars, metadata);
+    assertEquals(7, overlaid.getOpenAiMaxRetries());
+    assertEquals(2048, overlaid.getOpenAiMaxTokens());
+
+    ChatResponse response =
+        ChatResponse.builder()
+            .finishReason(FinishReason.LENGTH)
+            .aiMessage(AiMessage.builder().text("").thinking("internal chain").build())
+            .tokenUsage(new TokenUsage(12, 34))
+            .build();
+    AiChatResult result = AiChatFactory.toChatResult(response, 150L);
+    assertEquals(FinishReason.LENGTH, result.getFinishReason());
+    assertTrue(result.isHasThinking());
+    assertEquals(12, result.getInputTokenCount());
+    assertEquals(34, result.getOutputTokenCount());
+  }
+
+  @Test
+  void interactiveTokenAndRetryHandlingAcrossAnthropicMistralOllamaAndInvalidValues()
+      throws Exception {
+    AiProvider anthropic = new AiProvider();
+    AnthropicProvider anthropicBackend = new AnthropicProvider();
+    anthropicBackend.setPluginId("anthropic");
+    anthropic.setName("claude");
+    anthropic.setProvider(anthropicBackend);
+    anthropic.setApiKey("k");
+
+    AiProvider mistral = new AiProvider();
+    MistralProvider mistralBackend = new MistralProvider();
+    mistralBackend.setPluginId("mistral");
+    mistral.setName("mistral");
+    mistral.setProvider(mistralBackend);
+    mistral.setApiKey("k");
+
+    AiProvider ollama = new AiProvider();
+    OllamaProvider ollamaBackend = new OllamaProvider();
+    ollamaBackend.setPluginId("ollama");
+    ollama.setName("local");
+    ollama.setProvider(ollamaBackend);
+
+    // Unset -> interactive defaults (retries=0, tokens=8192)
+    Variables unsetVars = new Variables();
+    LanguageModelChatMeta anthropicUnset =
+        AiChatFactory.toLanguageModelChatMeta(anthropic, unsetVars);
+    assertEquals(
+        AiChatFactory.DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS,
+        anthropicUnset.getAnthropicMaxTokens());
+    assertEquals(
+        AiChatFactory.DEFAULT_INTERACTIVE_MAX_RETRIES, anthropicUnset.getAnthropicMaxRetries());
+    LanguageModelChatMeta mistralUnset = AiChatFactory.toLanguageModelChatMeta(mistral, unsetVars);
+    assertEquals(
+        AiChatFactory.DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS, mistralUnset.getMistralMaxTokens());
+    assertEquals(
+        AiChatFactory.DEFAULT_INTERACTIVE_MAX_RETRIES, mistralUnset.getMistralMaxRetries());
+    LanguageModelChatMeta ollamaUnset = AiChatFactory.toLanguageModelChatMeta(ollama, unsetVars);
+    assertEquals(AiChatFactory.DEFAULT_INTERACTIVE_MAX_RETRIES, ollamaUnset.getOllamaMaxRetries());
+
+    // Explicit value below 1024 overrides Anthropic's 1024 default
+    Variables lowTokenVars = new Variables();
+    lowTokenVars.setVariable("HOP_AI_MAX_OUTPUT_TOKENS", "512");
+    LanguageModelChatMeta anthropicLow =
+        AiChatFactory.toLanguageModelChatMeta(anthropic, lowTokenVars);
+    assertEquals(512, anthropicLow.getAnthropicMaxTokens());
+    assertEquals(
+        512, AiChatFactory.toLanguageModelChatMeta(mistral, lowTokenVars).getMistralMaxTokens());
+
+    // Explicit value above 1024 applies cleanly
+    Variables highTokenVars = new Variables();
+    highTokenVars.setVariable("HOP_AI_MAX_OUTPUT_TOKENS", "16384");
+    assertEquals(
+        16384,
+        AiChatFactory.toLanguageModelChatMeta(anthropic, highTokenVars).getAnthropicMaxTokens());
+
+    // Invalid, zero, and negative tokens fall back safely to interactive default 8192
+    for (String badToken : new String[] {"abc", "0", "-256"}) {
+      Variables badVars = new Variables();
+      badVars.setVariable("HOP_AI_MAX_OUTPUT_TOKENS", badToken);
+      assertEquals(
+          AiChatFactory.DEFAULT_INTERACTIVE_MAX_OUTPUT_TOKENS,
+          AiChatFactory.toLanguageModelChatMeta(anthropic, badVars).getAnthropicMaxTokens());
+    }
+
+    // Invalid and negative retries fall back/clamp to 0
+    for (String badRetry : new String[] {"nope", "-3"}) {
+      Variables badVars = new Variables();
+      badVars.setVariable("HOP_AI_MAX_RETRIES", badRetry);
+      assertEquals(0, AiChatFactory.toLanguageModelChatMeta(ollama, badVars).getOllamaMaxRetries());
+    }
+
+    // Named-provider overlay preserves inline transform retry & Anthropic token defaults
+    MemoryMetadataProvider metadata = new MemoryMetadataProvider();
+    metadata.getSerializer(AiProvider.class).save(anthropic);
+    LanguageModelChatMeta transformSource = new LanguageModelChatMeta();
+    transformSource.setDefault();
+    transformSource.setAnthropicMaxRetries(5);
+    transformSource.setAnthropicMaxTokens(1024);
+    LanguageModelChatMeta overlaid =
+        AiChatFactory.overlayNamedProvider(transformSource, "claude", highTokenVars, metadata);
+    assertEquals(5, overlaid.getAnthropicMaxRetries());
+    assertEquals(1024, overlaid.getAnthropicMaxTokens());
   }
 }

@@ -26,6 +26,7 @@ import org.apache.hop.ai.advisor.AiAdvisorPrompt;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisor.AiProposal;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.engine.IAiToolAwareAdvisor;
 import org.apache.hop.core.variables.Variables;
 import org.apache.hop.pipeline.PipelineMeta;
 import org.junit.jupiter.api.Test;
@@ -81,5 +82,25 @@ class PipelineAiAdvisorTest {
     proposal.setParameters(Map.of("name", "Check", "transformPluginId", "Dummy"));
     assertEquals(
         "ADD_TRANSFORM: Check (Dummy)", new PipelineAiAdvisor().summarizeApplied(proposal));
+  }
+
+  @Test
+  void toolExecutorAvailableOnlyWhenPipelineIsBound() {
+    PipelineAiAdvisor advisor = new PipelineAiAdvisor();
+    assertTrue(advisor instanceof IAiToolAwareAdvisor);
+
+    AiAdvisorRequest unbound = new AiAdvisorRequest();
+    assertEquals(null, advisor.toolExecutor(unbound));
+
+    AiAdvisorRequest bound = new AiAdvisorRequest();
+    bound.setArtifact(new PipelineMeta());
+    assertTrue(advisor.toolExecutor(bound) != null);
+    assertEquals(6, advisor.toolExecutor(bound).specifications().size());
+    assertTrue(
+        advisor.toolExecutor(bound).specifications().stream()
+            .anyMatch(s -> "list_database_connections".equals(s.name())));
+    assertTrue(
+        advisor.toolExecutor(bound).specifications().stream()
+            .anyMatch(s -> "inspect_database_table".equals(s.name())));
   }
 }

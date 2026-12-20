@@ -25,12 +25,19 @@ import org.apache.hop.ai.advisor.AiAdvisorPrompt;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisor.AiAdvisorScenario;
 import org.apache.hop.ai.advisor.AiProposal;
+import org.apache.hop.ai.advisor.AiProposalBatchValidation;
 import org.apache.hop.ai.advisor.AiProposalValidation;
 import org.apache.hop.ai.advisor.IAiAdvisor;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.discovery.PipelineDatabaseDiscoveryToolExecutor;
+import org.apache.hop.ai.discovery.PipelineDiscoveryToolExecutor;
 import org.apache.hop.ai.engine.AiProposalPreview;
+import org.apache.hop.ai.engine.CompositeAiToolExecutor;
+import org.apache.hop.ai.engine.IAiToolAwareAdvisor;
+import org.apache.hop.ai.engine.IAiToolExecutor;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.i18n.BaseMessages;
+import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.pipeline.PipelineMeta;
 import org.apache.hop.ui.hopgui.HopGui;
 
@@ -41,7 +48,7 @@ import org.apache.hop.ui.hopgui.HopGui;
     image = "ai-provider.svg",
     locations = {AiAdvisorLocations.PIPELINE_GRAPH},
     classLoaderGroup = "hop-ai")
-public class PipelineAiAdvisor implements IAiAdvisor {
+public class PipelineAiAdvisor implements IAiAdvisor, IAiToolAwareAdvisor {
 
   public static final String ID = "pipeline-advisor";
   private static final Class<?> PKG = PipelineAiAdvisor.class;
@@ -141,6 +148,15 @@ public class PipelineAiAdvisor implements IAiAdvisor {
   }
 
   @Override
+  public AiProposalBatchValidation validateProposalBatch(
+      AiAdvisorRequest request, List<AiProposal> proposals) {
+    PipelineMeta pipelineMeta =
+        request != null && request.getArtifact() instanceof PipelineMeta meta ? meta : null;
+    return PipelineAiProposalValidator.validateBatch(
+        pipelineMeta, proposals, request != null ? request.getMetadataProvider() : null);
+  }
+
+  @Override
   public void applyProposals(AiAdvisorRequest request, List<AiProposal> selected)
       throws HopException {
     if (!(request.getArtifact() instanceof PipelineMeta pipelineMeta)) {
@@ -149,6 +165,20 @@ public class PipelineAiAdvisor implements IAiAdvisor {
     HopGui hopGui = hopGuiFrom(request);
     PipelineAiProposalApplier.apply(
         pipelineMeta, selected, hopGui, request != null ? request.getMetadataProvider() : null);
+  }
+
+  @Override
+  public IAiToolExecutor toolExecutor(AiAdvisorRequest request) {
+    if (request == null || !(request.getArtifact() instanceof PipelineMeta pipelineMeta)) {
+      return null;
+    }
+    IHopMetadataProvider metadataProvider =
+        request.getMetadataProvider() != null
+            ? request.getMetadataProvider()
+            : pipelineMeta.getMetadataProvider();
+    return new CompositeAiToolExecutor(
+        new PipelineDiscoveryToolExecutor(),
+        new PipelineDatabaseDiscoveryToolExecutor(metadataProvider, request.getVariables()));
   }
 
   @Override

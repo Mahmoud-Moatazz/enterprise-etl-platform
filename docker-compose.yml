@@ -1,0 +1,14 @@
+
+services:
+  hop:
+    image: enterprise-etl-platform-web:latest
+    container_name: enterprise-hop-app
+    env_file:
+      - ./.env
+    ports:
+      - "8080:8080"
+    volumes:
+      - "${HOP_CONFIG_HOST_PATH}:/usr/local/tomcat/webapps/ROOT/config"
+      - "${HOP_HOME_HOST_PATH}:/home/hop"
+      - "${HOP_FILES_HOST_PATH}:/hop_files"
+    restart: unless-stopped

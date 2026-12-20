@@ -185,6 +185,7 @@ public class AiAdvisorWorkbench extends Composite {
   public void toolbarClose() {
     AiAdvisorSession session = store.getActiveSession();
     if (session != null) {
+      session.requestCancel();
       store.remove(session.getId());
     }
   }

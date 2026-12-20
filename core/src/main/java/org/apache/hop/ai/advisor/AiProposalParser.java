@@ -46,6 +46,9 @@ public final class AiProposalParser {
       Pattern.compile(
           "<hop[_-]proposals\\b[^>]*>([\\s\\S]*?)</hop[_-]proposals>", Pattern.CASE_INSENSITIVE);
   private static final Pattern HOP_PROPOSAL_TYPE_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]{2,}$");
+  private static final Pattern STRONG_HOP_TYPE_PATTERN =
+      Pattern.compile(
+          "^(?:.*_(?:TRANSFORM|TRANSFORMS|PIPELINE_HOP|PIPELINE_NOTE|ACTION|ACTIONS|WORKFLOW_HOP|WORKFLOW_NOTE|METADATA))$");
   private static final Pattern JSON_HINT_PATTERN =
       Pattern.compile("\"hop[_-]proposals\"", Pattern.CASE_INSENSITIVE);
 
@@ -66,15 +69,20 @@ public final class AiProposalParser {
     }
 
     List<AiProposal> proposals = new ArrayList<>();
+    List<String> parseErrors = new ArrayList<>();
     List<Span> removalSpans = new ArrayList<>();
     List<Span> protectedSpans = new ArrayList<>();
     boolean[] blockPresent = {false};
 
-    scanFencedBlocks(rawResponse, proposals, removalSpans, protectedSpans, blockPresent);
-    scanXmlWrappers(rawResponse, proposals, removalSpans, protectedSpans, blockPresent);
-    scanUnfencedJson(rawResponse, proposals, removalSpans, protectedSpans, blockPresent);
+    scanFencedBlocks(
+        rawResponse, proposals, parseErrors, removalSpans, protectedSpans, blockPresent);
+    scanXmlWrappers(
+        rawResponse, proposals, parseErrors, removalSpans, protectedSpans, blockPresent);
+    scanUnfencedJson(
+        rawResponse, proposals, parseErrors, removalSpans, protectedSpans, blockPresent);
 
     response.setProposalBlockPresent(blockPresent[0]);
+    response.setProposalParseErrors(parseErrors);
     response.setMarkdownAdvice(stripSpans(rawResponse, removalSpans));
     response.setProposals(proposals);
     return response;
@@ -83,6 +91,7 @@ public final class AiProposalParser {
   private static void scanFencedBlocks(
       String text,
       List<AiProposal> proposals,
+      List<String> parseErrors,
       List<Span> removalSpans,
       List<Span> protectedSpans,
       boolean[] blockPresent) {
@@ -132,6 +141,7 @@ public final class AiProposalParser {
             blockStart,
             blockEnd,
             proposals,
+            parseErrors,
             removalSpans,
             protectedSpans,
             blockPresent);
@@ -150,6 +160,7 @@ public final class AiProposalParser {
             blockStart,
             length,
             proposals,
+            parseErrors,
             removalSpans,
             protectedSpans,
             blockPresent);
@@ -159,6 +170,7 @@ public final class AiProposalParser {
           blockPresent[0] = true;
           removalSpans.add(new Span(blockStart, length));
           proposals.addAll(attempt.proposals);
+          parseErrors.addAll(attempt.errors);
         } else {
           protectedSpans.add(new Span(blockStart, length));
         }
@@ -174,6 +186,7 @@ public final class AiProposalParser {
       int blockStart,
       int blockEnd,
       List<AiProposal> proposals,
+      List<String> parseErrors,
       List<Span> removalSpans,
       List<Span> protectedSpans,
       boolean[] blockPresent) {
@@ -186,6 +199,10 @@ public final class AiProposalParser {
       removalSpans.add(new Span(blockStart, blockEnd));
       ParseAttempt attempt = parseProposalJson(stripOptionalLanguageHeader(body), false);
       proposals.addAll(attempt.proposals);
+      parseErrors.addAll(attempt.errors);
+      if (attempt.proposals.isEmpty() && attempt.errors.isEmpty()) {
+        parseErrors.add("Failed to parse hop_proposals block");
+      }
       return;
     }
 
@@ -195,6 +212,7 @@ public final class AiProposalParser {
         blockPresent[0] = true;
         removalSpans.add(new Span(blockStart, blockEnd));
         proposals.addAll(attempt.proposals);
+        parseErrors.addAll(attempt.errors);
         return;
       }
     }
@@ -206,6 +224,7 @@ public final class AiProposalParser {
   private static void scanXmlWrappers(
       String text,
       List<AiProposal> proposals,
+      List<String> parseErrors,
       List<Span> removalSpans,
       List<Span> protectedSpans,
       boolean[] blockPresent) {
@@ -223,13 +242,17 @@ public final class AiProposalParser {
       if (Utils.isEmpty(inner) || (!inner.startsWith("{") && !inner.startsWith("["))) {
         continue;
       }
-      ParseAttempt attempt = parseProposalJson(inner, true);
+      ParseAttempt attempt = parseProposalJson(inner, false);
       if (!attempt.proposals.isEmpty()
           || attempt.recognizedProposalAttempt
           || looksMalformedJsonAttempt(inner)) {
         blockPresent[0] = true;
         removalSpans.add(new Span(start, end));
         proposals.addAll(attempt.proposals);
+        parseErrors.addAll(attempt.errors);
+        if (attempt.proposals.isEmpty() && attempt.errors.isEmpty()) {
+          parseErrors.add("Failed to parse <hop_proposals> block");
+        }
       }
     }
   }
@@ -255,6 +278,7 @@ public final class AiProposalParser {
   private static void scanUnfencedJson(
       String text,
       List<AiProposal> proposals,
+      List<String> parseErrors,
       List<Span> removalSpans,
       List<Span> protectedSpans,
       boolean[] blockPresent) {
@@ -280,6 +304,7 @@ public final class AiProposalParser {
         String tail = text.substring(i);
         if (JSON_HINT_PATTERN.matcher(tail).find()) {
           blockPresent[0] = true;
+          parseErrors.add("Detected truncated or unbalanced hop_proposals JSON block");
         }
         break;
       }
@@ -293,6 +318,7 @@ public final class AiProposalParser {
         blockPresent[0] = true;
         removalSpans.add(new Span(i, end));
         proposals.addAll(attempt.proposals);
+        parseErrors.addAll(attempt.errors);
         i = end;
         continue;
       }
@@ -312,6 +338,7 @@ public final class AiProposalParser {
       JsonNode root = MAPPER.readTree(trimmed);
       JsonNode array = null;
       boolean hasExplicitWrapper = false;
+      boolean hasProposalsWrapper = false;
       boolean allowPartialInArray = !strictAmbiguousCheck;
 
       if (root.isObject()) {
@@ -325,6 +352,7 @@ public final class AiProposalParser {
             array = hopWrapper;
           }
         } else if (root.has("proposals")) {
+          hasProposalsWrapper = true;
           array = root.get("proposals");
         }
       } else if (root.isArray()) {
@@ -333,47 +361,86 @@ public final class AiProposalParser {
 
       if (array == null || !array.isArray()) {
         if (hasExplicitWrapper) {
-          return new ParseAttempt(true, List.of());
+          return new ParseAttempt(
+              true,
+              List.of(),
+              List.of("Expected a JSON array of proposals inside hop_proposals block"));
         }
         return ParseAttempt.NOT_PROPOSAL;
       }
 
       if (array.isEmpty()) {
         if (hasExplicitWrapper || !strictAmbiguousCheck) {
-          return new ParseAttempt(true, List.of());
+          return new ParseAttempt(
+              true, List.of(), List.of("hop_proposals block contained an empty proposals array"));
         }
         return ParseAttempt.NOT_PROPOSAL;
       }
 
       if (strictAmbiguousCheck && !hasExplicitWrapper) {
-        if (!allPlausibleProposalNodes(array)) {
+        if (hasProposalsWrapper) {
+          if (!hasConfidentHopProposalSignal(array)) {
+            return ParseAttempt.NOT_PROPOSAL;
+          }
+          allowPartialInArray = true;
+        } else if (!allPlausibleProposalNodes(array)) {
           return ParseAttempt.NOT_PROPOSAL;
         }
       }
 
       List<AiProposal> extracted = new ArrayList<>();
+      List<String> diagnostics = new ArrayList<>();
       boolean valid = true;
+      int index = 0;
       for (JsonNode node : array) {
         AiProposal proposal = toProposal(node, !strictAmbiguousCheck);
         if (proposal == null) {
           valid = false;
+          diagnostics.add(describeRejectedElement(index, node, !strictAmbiguousCheck));
           if (!allowPartialInArray) {
-            return new ParseAttempt(hasExplicitWrapper || !strictAmbiguousCheck, List.of());
+            return new ParseAttempt(
+                hasExplicitWrapper || !strictAmbiguousCheck, List.of(), diagnostics);
           }
         } else {
           extracted.add(proposal);
         }
+        index++;
       }
       if (!valid && !allowPartialInArray) {
-        return new ParseAttempt(hasExplicitWrapper || !strictAmbiguousCheck, List.of());
+        return new ParseAttempt(
+            hasExplicitWrapper || !strictAmbiguousCheck, List.of(), diagnostics);
       }
-      return new ParseAttempt(true, extracted);
-    } catch (Exception ignored) {
+      return new ParseAttempt(true, extracted, diagnostics);
+    } catch (Exception e) {
       if (!strictAmbiguousCheck || JSON_HINT_PATTERN.matcher(trimmed).find()) {
-        return new ParseAttempt(true, List.of());
+        String detail =
+            !Utils.isEmpty(e.getMessage()) ? e.getMessage().lines().findFirst().orElse("") : "";
+        String msg =
+            Utils.isEmpty(detail)
+                ? "Invalid JSON in hop_proposals block"
+                : "Invalid JSON in hop_proposals block: " + detail;
+        return new ParseAttempt(true, List.of(), List.of(msg));
       }
       return ParseAttempt.NOT_PROPOSAL;
     }
+  }
+
+  private static boolean hasConfidentHopProposalSignal(JsonNode array) {
+    if (array == null || !array.isArray() || array.isEmpty()) {
+      return false;
+    }
+    for (JsonNode node : array) {
+      if (isPlausibleProposalNode(node)) {
+        return true;
+      }
+      if (node != null && node.isObject()) {
+        String typeValue = node.path("type").asText("").trim();
+        if (STRONG_HOP_TYPE_PATTERN.matcher(typeValue).matches()) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private static boolean allPlausibleProposalNodes(JsonNode array) {
@@ -431,6 +498,38 @@ public final class AiProposalParser {
       proposal.setParameters(map);
     }
     return proposal;
+  }
+
+  private static String describeRejectedElement(
+      int index, JsonNode node, boolean allowMissingParameters) {
+    String prefix = "Proposal element #" + (index + 1);
+    if (node == null || !node.isObject()) {
+      return prefix + " rejected: expected a JSON object";
+    }
+    StringBuilder context = new StringBuilder();
+    String typeValue = node.path("type").asText("").trim();
+    String desc = node.path("description").asText("").trim();
+    if (!Utils.isEmpty(typeValue)) {
+      context.append("type='").append(typeValue).append('\'');
+    }
+    if (!Utils.isEmpty(desc)) {
+      if (!context.isEmpty()) {
+        context.append(", ");
+      }
+      context.append("description='").append(desc).append('\'');
+    }
+    String label = context.isEmpty() ? prefix : prefix + " (" + context + ")";
+    if (Utils.isEmpty(typeValue)) {
+      return label + " rejected: missing required 'type'";
+    }
+    JsonNode parameters = node.get("parameters");
+    if (parameters != null && !parameters.isNull() && !parameters.isObject()) {
+      return label + " rejected: 'parameters' must be a JSON object";
+    }
+    if (!allowMissingParameters && (parameters == null || !parameters.isObject())) {
+      return label + " rejected: 'parameters' object is required";
+    }
+    return label + " rejected: invalid proposal structure";
   }
 
   private static JsonNode firstPresentField(JsonNode object, String... names) {
@@ -594,8 +693,9 @@ public final class AiProposalParser {
 
   private record Span(int start, int end) {}
 
-  private record ParseAttempt(boolean recognizedProposalAttempt, List<AiProposal> proposals) {
-    private static final ParseAttempt NOT_PROPOSAL = new ParseAttempt(false, List.of());
+  private record ParseAttempt(
+      boolean recognizedProposalAttempt, List<AiProposal> proposals, List<String> errors) {
+    private static final ParseAttempt NOT_PROPOSAL = new ParseAttempt(false, List.of(), List.of());
   }
 
   /**

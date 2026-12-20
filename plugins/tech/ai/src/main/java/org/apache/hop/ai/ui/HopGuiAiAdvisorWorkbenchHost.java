@@ -78,11 +78,15 @@ public class HopGuiAiAdvisorWorkbenchHost implements IAiAdvisorWorkbenchHost {
   public void asyncExec(Runnable runnable) {
     Display display = hopGui.getDisplay();
     if (display == null || display.isDisposed()) {
+      org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+          "Skipped AI workbench UI callback because display is null or disposed.");
       return;
     }
     display.asyncExec(
         () -> {
           if (alive != null && !alive.getAsBoolean()) {
+            org.apache.hop.core.logging.LogChannel.GENERAL.logDebug(
+                "Skipped AI workbench UI callback because host window is closed.");
             return;
           }
           runnable.run();

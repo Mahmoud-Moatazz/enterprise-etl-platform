@@ -27,13 +27,25 @@ import org.apache.hop.ai.advisor.AiProposal;
 @Getter
 @Setter
 public class AiAdvisorTurn {
+  public enum RequestState {
+    PENDING,
+    WORKING,
+    SUCCESS,
+    FAILED,
+    CANCELLED
+  }
+
   private String userPrompt = "";
   private String assistantAdvice = "";
   private String errorMessage;
   private List<AiProposal> proposals = new ArrayList<>();
+  private List<String> proposalParseErrors = new ArrayList<>();
   private List<String> appliedSummaries = new ArrayList<>();
   private boolean proposalBlockPresent;
   private Integer inputTokenCount;
   private Integer outputTokenCount;
   private Long durationMs;
+  private String requestId;
+  private String finishReason;
+  private RequestState requestState = RequestState.PENDING;
 }

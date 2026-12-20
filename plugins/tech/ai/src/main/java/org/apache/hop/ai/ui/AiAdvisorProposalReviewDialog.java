@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import org.apache.hop.ai.advisor.AiProposal;
+import org.apache.hop.ai.advisor.AiProposalBatchValidation;
 import org.apache.hop.ai.advisor.AiProposalValidation;
 import org.apache.hop.core.util.Utils;
 import org.apache.hop.i18n.BaseMessages;
@@ -45,11 +46,16 @@ public class AiAdvisorProposalReviewDialog {
 
   private final Shell parent;
   private final List<AiProposal> proposals;
+  private final AiProposalBatchValidation batchValidation;
   private final List<AiProposalValidation> validations;
   private final Function<AiProposal, String> previewFn;
+  private final Function<List<AiProposal>, AiProposalBatchValidation> subsetValidator;
   private Shell shell;
   private Table wProposals;
+  private Text wDiagnostics;
+  private Label wlSelectionStatus;
   private Text wPreview;
+  private Button wApply;
   private boolean applied;
   private List<AiProposal> selectedProposals = List.of();
 
@@ -58,10 +64,41 @@ public class AiAdvisorProposalReviewDialog {
       List<AiProposal> proposals,
       List<AiProposalValidation> validations,
       Function<AiProposal, String> previewFn) {
+    this(
+        parent,
+        proposals,
+        new AiProposalBatchValidation(
+            validations != null ? new ArrayList<>(validations) : new ArrayList<>(),
+            new ArrayList<>(),
+            new ArrayList<>()),
+        previewFn,
+        null);
+  }
+
+  public AiAdvisorProposalReviewDialog(
+      Shell parent,
+      List<AiProposal> proposals,
+      AiProposalBatchValidation batchValidation,
+      Function<AiProposal, String> previewFn) {
+    this(parent, proposals, batchValidation, previewFn, null);
+  }
+
+  public AiAdvisorProposalReviewDialog(
+      Shell parent,
+      List<AiProposal> proposals,
+      AiProposalBatchValidation batchValidation,
+      Function<AiProposal, String> previewFn,
+      Function<List<AiProposal>, AiProposalBatchValidation> subsetValidator) {
     this.parent = parent;
     this.proposals = proposals != null ? proposals : List.of();
-    this.validations = validations != null ? validations : List.of();
+    this.batchValidation =
+        batchValidation != null ? batchValidation : new AiProposalBatchValidation();
+    this.validations =
+        this.batchValidation.getItemValidations() != null
+            ? this.batchValidation.getItemValidations()
+            : List.of();
     this.previewFn = previewFn != null ? previewFn : proposal -> "";
+    this.subsetValidator = subsetValidator;
   }
 
   public boolean open() {
@@ -71,11 +108,19 @@ public class AiAdvisorProposalReviewDialog {
     shell.setLayout(PropsUi.getInstance().createFormLayout());
 
     int margin = PropsUi.getMargin();
+    boolean applyBlocked = isBatchApplyBlocked(batchValidation);
+    String diagnosticsText = formatBatchDiagnostics(batchValidation);
+    boolean hasDiagnostics = !Utils.isEmpty(diagnosticsText);
 
-    Button wApply = new Button(shell, SWT.PUSH);
+    wApply = new Button(shell, SWT.PUSH);
     wApply.setText(BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Apply.Label"));
     wApply.setToolTipText(
-        BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Apply.Tooltip"));
+        BaseMessages.getString(
+            PKG,
+            applyBlocked
+                ? "AiAdvisorProposalReviewDialog.Apply.Blocked.Tooltip"
+                : "AiAdvisorProposalReviewDialog.Apply.Tooltip"));
+    wApply.setEnabled(!applyBlocked);
     wApply.addListener(SWT.Selection, e -> applySelected());
     Button wCancel = new Button(shell, SWT.PUSH);
     wCancel.setText(BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Cancel.Label"));
@@ -89,15 +134,44 @@ public class AiAdvisorProposalReviewDialog {
     wlGit.setLayoutData(
         new FormDataBuilder().left(0, margin).right(100, -margin).bottom(wApply, -margin).result());
 
+    wlSelectionStatus = new Label(shell, SWT.WRAP | SWT.LEFT);
+    wlSelectionStatus.setText("");
+    PropsUi.setLook(wlSelectionStatus);
+    wlSelectionStatus.setLayoutData(
+        new FormDataBuilder().left(0, margin).right(100, -margin).bottom(wlGit, -margin).result());
+
     Label wlList = new Label(shell, SWT.LEFT);
     wlList.setText(BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Proposals.Label"));
     PropsUi.setLook(wlList);
     wlList.setLayoutData(new FormDataBuilder().left(0, margin).top(0, margin).result());
 
+    wDiagnostics = null;
+    if (hasDiagnostics) {
+      wDiagnostics =
+          new Text(shell, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL | SWT.READ_ONLY);
+      PropsUi.setLook(wDiagnostics);
+      wDiagnostics.setText(diagnosticsText);
+      if (applyBlocked) {
+        AiAdvisorTranscriptPanel.applyRoleLook(wDiagnostics, AiAdvisorTranscriptPanel.Role.ERROR);
+      }
+      wDiagnostics.setLayoutData(
+          new FormDataBuilder()
+              .left(0, margin)
+              .top(34, 0)
+              .bottom(52, 0)
+              .right(100, -margin)
+              .result());
+    }
+
     Label wlPreview = new Label(shell, SWT.LEFT);
     wlPreview.setText(BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Preview.Label"));
     PropsUi.setLook(wlPreview);
-    wlPreview.setLayoutData(new FormDataBuilder().left(0, margin).top(34, 0).result());
+    if (hasDiagnostics) {
+      wlPreview.setLayoutData(
+          new FormDataBuilder().left(0, margin).top(wDiagnostics, margin).result());
+    } else {
+      wlPreview.setLayoutData(new FormDataBuilder().left(0, margin).top(34, 0).result());
+    }
 
     wProposals =
         new Table(
@@ -114,7 +188,7 @@ public class AiAdvisorProposalReviewDialog {
             .left(0, margin)
             .top(wlList, margin)
             .right(100, -margin)
-            .bottom(wlPreview, -margin)
+            .bottom(hasDiagnostics ? wDiagnostics : wlPreview, -margin)
             .result());
 
     for (int i = 0; i < proposals.size(); i++) {
@@ -139,7 +213,7 @@ public class AiAdvisorProposalReviewDialog {
               item.setChecked(false);
             }
           }
-          updatePreview();
+          refreshSelectionState();
         });
 
     wPreview =
@@ -149,11 +223,11 @@ public class AiAdvisorProposalReviewDialog {
         new FormDataBuilder()
             .left(0, margin)
             .top(wlPreview, margin)
-            .bottom(wlGit, -margin)
+            .bottom(wlSelectionStatus, -margin)
             .right(100, -margin)
             .result());
 
-    updatePreview();
+    refreshSelectionState();
     BaseTransformDialog.setSize(shell);
     shell.open();
     while (!shell.isDisposed()) {
@@ -182,11 +256,39 @@ public class AiAdvisorProposalReviewDialog {
     return selected;
   }
 
-  private void updatePreview() {
-    StringBuilder preview = new StringBuilder();
+  private void refreshSelectionState() {
     List<AiProposal> selected = readSelectedFromWidgets();
+    AiProposalBatchValidation selectionValidation =
+        evaluateSelectionValidation(batchValidation, selected, subsetValidator);
+    boolean canApply = canApplySelection(batchValidation, selected, selectionValidation);
+
+    wApply.setEnabled(canApply);
+    wApply.setToolTipText(
+        BaseMessages.getString(
+            PKG,
+            canApply
+                ? "AiAdvisorProposalReviewDialog.Apply.Tooltip"
+                : "AiAdvisorProposalReviewDialog.Apply.Blocked.Tooltip"));
+
+    String selectionDiagnostics =
+        isBatchApplyBlocked(batchValidation) ? "" : formatBatchDiagnostics(selectionValidation);
+    if (wlSelectionStatus != null && !wlSelectionStatus.isDisposed()) {
+      wlSelectionStatus.setText(selectionDiagnostics);
+      if (!Utils.isEmpty(selectionDiagnostics) && isBatchApplyBlocked(selectionValidation)) {
+        AiAdvisorTranscriptPanel.applyRoleLook(
+            wlSelectionStatus, AiAdvisorTranscriptPanel.Role.ERROR);
+      } else {
+        PropsUi.setLook(wlSelectionStatus);
+      }
+      shell.layout(true, true);
+    }
+
+    StringBuilder preview = new StringBuilder();
+    if (!Utils.isEmpty(selectionDiagnostics)) {
+      preview.append(selectionDiagnostics);
+    }
     for (int i = 0; i < selected.size(); i++) {
-      if (i > 0) {
+      if (!preview.isEmpty()) {
         preview.append("\n\n---\n\n");
       }
       preview.append(previewFn.apply(selected.get(i)));
@@ -195,8 +297,15 @@ public class AiAdvisorProposalReviewDialog {
   }
 
   private void applySelected() {
-    selectedProposals = readSelectedFromWidgets();
-    applied = !selectedProposals.isEmpty();
+    List<AiProposal> selected = readSelectedFromWidgets();
+    AiProposalBatchValidation selectionValidation =
+        evaluateSelectionValidation(batchValidation, selected, subsetValidator);
+    if (!canApplySelection(batchValidation, selected, selectionValidation)) {
+      refreshSelectionState();
+      return;
+    }
+    selectedProposals = selected;
+    applied = true;
     PropsUi.getInstance().setScreen(new WindowProperty(shell));
     shell.dispose();
   }
@@ -207,15 +316,89 @@ public class AiAdvisorProposalReviewDialog {
     shell.dispose();
   }
 
-  private static String proposalLabel(AiProposal proposal, AiProposalValidation validation) {
+  static AiProposalBatchValidation evaluateSelectionValidation(
+      AiProposalBatchValidation initialBatch,
+      List<AiProposal> selected,
+      Function<List<AiProposal>, AiProposalBatchValidation> subsetValidator) {
+    if (isBatchApplyBlocked(initialBatch)) {
+      return initialBatch;
+    }
+    if (selected == null || selected.isEmpty()) {
+      return new AiProposalBatchValidation();
+    }
+    if (subsetValidator == null) {
+      return new AiProposalBatchValidation();
+    }
+    AiProposalBatchValidation result = subsetValidator.apply(selected);
+    return result != null ? result : new AiProposalBatchValidation();
+  }
+
+  static boolean canApplySelection(
+      AiProposalBatchValidation initialBatch,
+      List<AiProposal> selected,
+      AiProposalBatchValidation selectionValidation) {
+    if (selected == null || selected.isEmpty()) {
+      return false;
+    }
+    if (isBatchApplyBlocked(initialBatch)) {
+      return false;
+    }
+    return !isBatchApplyBlocked(selectionValidation);
+  }
+
+  static boolean isBatchApplyBlocked(AiProposalBatchValidation batchValidation) {
+    return batchValidation != null && batchValidation.isApplyBlocked();
+  }
+
+  static String formatBatchDiagnostics(AiProposalBatchValidation batchValidation) {
+    if (batchValidation == null) {
+      return "";
+    }
+    StringBuilder out = new StringBuilder();
+    List<String> errors = batchValidation.getBatchErrors();
+    if (errors != null && !errors.isEmpty()) {
+      out.append(BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Issues.Errors.Label"));
+      for (String error : errors) {
+        if (!Utils.isEmpty(error)) {
+          out.append("\n• ").append(error.trim());
+        }
+      }
+    }
+    List<String> warnings = batchValidation.getBatchWarnings();
+    if (warnings != null && !warnings.isEmpty()) {
+      if (!out.isEmpty()) {
+        out.append("\n\n");
+      }
+      out.append(
+          BaseMessages.getString(PKG, "AiAdvisorProposalReviewDialog.Issues.Warnings.Label"));
+      for (String warning : warnings) {
+        if (!Utils.isEmpty(warning)) {
+          out.append("\n• ").append(warning.trim());
+        }
+      }
+    }
+    return out.toString();
+  }
+
+  static String proposalLabel(AiProposal proposal, AiProposalValidation validation) {
     String description =
         !Utils.isEmpty(proposal.getDescription()) ? proposal.getDescription() : proposal.getType();
     StringBuilder label = new StringBuilder();
-    label.append('[').append(proposal.getRiskLevel()).append("] ").append(description);
-    if (validation != null && validation.isBlocked() && !Utils.isEmpty(validation.getReason())) {
-      label.append(" — ").append(validation.getReason());
+    label.append('[').append(proposal.getRiskLevel()).append("] ");
+    if (validation != null && validation.isBlocked()) {
+      label.append("[BLOCKED] ").append(description);
+      if (!Utils.isEmpty(validation.getReason())) {
+        label.append(" — ").append(validation.getReason());
+      }
     } else if (validation != null && !Utils.isEmpty(validation.getWarning())) {
-      label.append(" (").append(validation.getWarning()).append(')');
+      label
+          .append("[WARNING] ")
+          .append(description)
+          .append(" (")
+          .append(validation.getWarning())
+          .append(')');
+    } else {
+      label.append(description);
     }
     return label.toString();
   }

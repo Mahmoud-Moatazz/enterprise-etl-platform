@@ -100,6 +100,20 @@ public interface IAiAdvisor {
     return List.of();
   }
 
+  /**
+   * Validates the proposal batch as a whole (graph consistency, cross-proposal references, and
+   * per-item rules). Advisors with batch-level integrity rules should override this method.
+   */
+  default AiProposalBatchValidation validateProposalBatch(
+      AiAdvisorRequest request, List<AiProposal> proposals) {
+    AiProposalBatchValidation batch = new AiProposalBatchValidation();
+    List<AiProposalValidation> items = validateProposals(request, proposals);
+    if (items != null) {
+      batch.setItemValidations(new java.util.ArrayList<>(items));
+    }
+    return batch;
+  }
+
   default void applyProposals(AiAdvisorRequest request, List<AiProposal> selected)
       throws HopException {
     // Chat-only advisors have nothing to apply.
