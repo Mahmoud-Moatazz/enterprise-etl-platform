@@ -53,6 +53,7 @@ import org.apache.hop.core.gui.plugin.GuiPlugin;
 import org.apache.hop.core.gui.plugin.GuiRegistry;
 import org.apache.hop.core.gui.plugin.menu.GuiMenuElement;
 import org.apache.hop.core.gui.plugin.menu.GuiMenuItem;
+import org.apache.hop.core.security.HopSecurityContext;
 import org.apache.hop.core.security.Permission;
 import org.apache.hop.core.variables.IVariables;
 import org.apache.hop.core.xml.XmlHandler;
@@ -65,9 +66,12 @@ import org.apache.hop.ui.core.security.HopSecurityUi;
 import org.apache.hop.ui.hopgui.file.IHopFileTypeHandler;
 import org.apache.hop.ui.hopgui.file.pipeline.HopGuiPipelineGraph;
 import org.apache.hop.ui.hopgui.file.workflow.HopGuiWorkflowGraph;
+import org.apache.hop.ui.hopgui.files.UserUploadedFileService;
 import org.apache.hop.workflow.WorkflowMeta;
 import org.eclipse.rap.rwt.RWT;
 import org.eclipse.rap.rwt.service.UISession;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.widgets.MessageBox;
 import org.w3c.dom.Node;
 
 /** Hop Web menu actions for opening and saving files on the user's computer. */
@@ -77,8 +81,13 @@ public class HopWebUserFilePlugin {
   private static final Class<?> PKG = HopWebUserFilePlugin.class;
 
   public static final String ID_MAIN_MENU_FILE_USER = "15000-menu-file-user";
+  public static final String ID_MAIN_MENU_FILE_USER_UPLOAD = "15015-menu-file-user-upload";
 
   private static final String PROJECT_EXPORT_MENU_ID = "10055-menu-file-export-to-svg";
+  private static final String GENERIC_UPLOAD_ERROR =
+      "Unable to store the uploaded file. Please contact your administrator.";
+  private static final String UNAUTHENTICATED_UPLOAD_ERROR =
+      "An authenticated user session is required to upload files.";
   private static final String KETTLE_IMPORT_MENU_ID = "10060-menu-tools-import";
   private static final String SESSION_TEMP_DIRECTORY =
       HopWebUserFilePlugin.class.getName() + ".tempDirectory";
@@ -115,6 +124,57 @@ public class HopWebUserFilePlugin {
       parentId = ID_MAIN_MENU_FILE_USER)
   public void newFile() {
     HopGui.getInstance().menuFileNew();
+  }
+
+  @GuiMenuElement(
+      root = HopGui.ID_MAIN_MENU,
+      id = ID_MAIN_MENU_FILE_USER_UPLOAD,
+      label = "Upload File…",
+      image = "ui/images/open.svg",
+      parentId = ID_MAIN_MENU_FILE_USER)
+  public void uploadDataFile() {
+    if (!HopSecurityUi.check(Permission.FILE_SAVE)) {
+      return;
+    }
+    HopSecurityContext context = RapSecurityContextProvider.getBaseContext();
+    String username = context != null ? context.getUsername() : null;
+    if (username == null
+        || username.isBlank()
+        || HopSecurityContext.ANONYMOUS_USERNAME.equalsIgnoreCase(username.trim())) {
+      showErrorWithDetail(
+          "Upload File Failed",
+          UNAUTHENTICATED_UPLOAD_ERROR,
+          new SecurityException("Unauthenticated upload attempt"));
+      return;
+    }
+
+    UserUploadedFileService uploadService = UserUploadedFileService.fromEnvironment();
+    try {
+      transfer()
+          .open(
+              uploadService.getFileDialogFilterExtensions(),
+              uploadService.getMaxUploadBytes(),
+              new UserFileTransfer.UploadListener() {
+                @Override
+                public void uploaded(String filename, Path uploadedFile) {
+                  try {
+                    UserUploadedFileService.UploadResult result =
+                        uploadService.storeUploadedFile(username, filename, uploadedFile);
+                    showUploadSuccess(result);
+                  } catch (Exception ex) {
+                    showErrorWithDetail("Upload File Failed", userFacingUploadError(ex), ex);
+                  }
+                }
+
+                @Override
+                public void error(Exception exception) {
+                  showErrorWithDetail(
+                      "Upload File Failed", userFacingUploadError(exception), exception);
+                }
+              });
+    } catch (Exception e) {
+      showErrorWithDetail("Upload File Failed", userFacingUploadError(e), e);
+    }
   }
 
   @GuiMenuElement(
@@ -665,6 +725,53 @@ public class HopWebUserFilePlugin {
     String title = BaseMessages.getString(PKG, "HopGui.FileBrowser.Error.Title");
     String message = BaseMessages.getString(PKG, messageKey);
     HopGui.getInstance().getLog().logError(message, cause);
+    new ErrorDialog(
+        HopGui.getInstance().getActiveShell(), title, message, new HopException(message));
+  }
+
+  private static void showUploadSuccess(UserUploadedFileService.UploadResult result) {
+    MessageBox box =
+        new MessageBox(HopGui.getInstance().getActiveShell(), SWT.OK | SWT.ICON_INFORMATION);
+    box.setText("File Uploaded");
+    box.setMessage(
+        "File uploaded successfully.\n\n"
+            + "Filename: "
+            + result.filename()
+            + "\n"
+            + "Size: "
+            + UserUploadedFileService.formatSize(result.sizeBytes())
+            + " ("
+            + result.sizeBytes()
+            + " bytes)\n"
+            + "Path: "
+            + result.storedPath());
+    box.open();
+  }
+
+  static String userFacingUploadError(Throwable error) {
+    if (error == null) {
+      return GENERIC_UPLOAD_ERROR;
+    }
+    if (error instanceof java.nio.file.FileAlreadyExistsException alreadyExists) {
+      String reason = alreadyExists.getReason();
+      if (reason != null && !reason.isBlank()) {
+        return reason;
+      }
+      String msg = alreadyExists.getMessage();
+      return (msg != null && !msg.isBlank()) ? msg : GENERIC_UPLOAD_ERROR;
+    }
+    String message = error.getMessage();
+    if (error instanceof IllegalArgumentException || error instanceof SecurityException) {
+      return (message != null && !message.isBlank()) ? message : GENERIC_UPLOAD_ERROR;
+    }
+    if (message != null && message.startsWith("Uploaded file exceeds the maximum allowed size")) {
+      return message;
+    }
+    return GENERIC_UPLOAD_ERROR;
+  }
+
+  private static void showErrorWithDetail(String title, String message, Exception cause) {
+    HopGui.getInstance().getLog().logError(GENERIC_UPLOAD_ERROR, cause);
     new ErrorDialog(
         HopGui.getInstance().getActiveShell(), title, message, new HopException(message));
   }

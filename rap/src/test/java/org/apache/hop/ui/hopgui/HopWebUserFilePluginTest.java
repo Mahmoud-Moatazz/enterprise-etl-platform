@@ -264,6 +264,42 @@ class HopWebUserFilePluginTest {
     assertTrue(UserFileTransfer.contentDisposition(filename).startsWith("attachment;"));
   }
 
+  @Test
+  void sanitizesUnexpectedUploadErrorsAndPreservesValidationMessages() {
+    String generic = "Unable to store the uploaded file. Please contact your administrator.";
+    assertEquals(
+        generic,
+        HopWebUserFilePlugin.userFacingUploadError(
+            new java.nio.file.AccessDeniedException("/hop_files/alice/customers.csv")));
+    assertEquals(
+        generic,
+        HopWebUserFilePlugin.userFacingUploadError(
+            new java.nio.file.NoSuchFileException("/hop_files")));
+    assertEquals(
+        generic, HopWebUserFilePlugin.userFacingUploadError(new RuntimeException("/secret")));
+    assertEquals(generic, HopWebUserFilePlugin.userFacingUploadError(null));
+
+    assertEquals(
+        "A file named 'customers.csv' already exists in your upload folder.",
+        HopWebUserFilePlugin.userFacingUploadError(
+            new java.nio.file.FileAlreadyExistsException(
+                "customers.csv",
+                null,
+                "A file named 'customers.csv' already exists in your upload folder.")));
+    assertEquals(
+        "File extension '.exe' is not allowed.",
+        HopWebUserFilePlugin.userFacingUploadError(
+            new IllegalArgumentException("File extension '.exe' is not allowed.")));
+    assertEquals(
+        "An authenticated user is required to upload files.",
+        HopWebUserFilePlugin.userFacingUploadError(
+            new SecurityException("An authenticated user is required to upload files.")));
+    assertEquals(
+        "Uploaded file exceeds the maximum allowed size of 50.0 MB.",
+        HopWebUserFilePlugin.userFacingUploadError(
+            new java.io.IOException("Uploaded file exceeds the maximum allowed size of 50.0 MB.")));
+  }
+
   private Path zip(String name, String content) throws Exception {
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     try (ZipOutputStream zip = new ZipOutputStream(output)) {
