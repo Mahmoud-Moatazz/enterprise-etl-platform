@@ -29,6 +29,7 @@ import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.output.TokenUsage;
 import org.apache.hop.ai.metadata.AiProvider;
 import org.apache.hop.ai.providers.AnthropicProvider;
+import org.apache.hop.ai.providers.CustomOpenAiProvider;
 import org.apache.hop.ai.providers.GrokProvider;
 import org.apache.hop.ai.providers.HuggingFaceProvider;
 import org.apache.hop.ai.providers.MistralProvider;
@@ -155,6 +156,47 @@ class AiChatFactoryTest {
     provider.setProvider(backend);
     HopException e = assertThrows(HopException.class, () -> AiChatFactory.validate(provider));
     assertTrue(e.getMessage().contains("API key"));
+  }
+
+  @Test
+  void customOpenAiProviderAllowsEmptyAndConfiguredApiKey() throws Exception {
+    CustomOpenAiProvider backend = new CustomOpenAiProvider();
+    backend.setPluginId("openai-custom");
+    backend.setPluginName("Custom (OpenAI compatible)");
+
+    AiProvider withoutKey = new AiProvider();
+    withoutKey.setProvider(backend);
+    withoutKey.setBaseUrl("http://localhost:8000/v1");
+    withoutKey.setModelName("local-model");
+    withoutKey.setApiKey("");
+    AiChatFactory.validate(withoutKey);
+    LanguageModelChatMeta emptyKeyMeta =
+        AiChatFactory.toLanguageModelChatMeta(withoutKey, new Variables());
+    assertEquals("http://localhost:8000/v1", emptyKeyMeta.getOpenAiBaseUrl());
+    assertEquals("local-model", emptyKeyMeta.getOpenAiModelName());
+
+    AiProvider withKey = new AiProvider();
+    withKey.setProvider(backend);
+    withKey.setBaseUrl("https://openrouter.ai/api/v1");
+    withKey.setModelName("qwen/qwen3-coder");
+    withKey.setApiKey("sk-custom-key");
+    AiChatFactory.validate(withKey);
+    LanguageModelChatMeta configuredKeyMeta =
+        AiChatFactory.toLanguageModelChatMeta(withKey, new Variables());
+    assertEquals("https://openrouter.ai/api/v1", configuredKeyMeta.getOpenAiBaseUrl());
+    assertEquals("sk-custom-key", configuredKeyMeta.getOpenAiApiKey());
+    assertEquals("qwen/qwen3-coder", configuredKeyMeta.getOpenAiModelName());
+  }
+
+  @Test
+  void ollamaProviderAllowsEmptyApiKey() throws Exception {
+    OllamaProvider backend = new OllamaProvider();
+    backend.setPluginId("ollama");
+    backend.setPluginName("Ollama");
+    AiProvider provider = new AiProvider();
+    provider.setProvider(backend);
+    provider.setApiKey("");
+    AiChatFactory.validate(provider);
   }
 
   @Test

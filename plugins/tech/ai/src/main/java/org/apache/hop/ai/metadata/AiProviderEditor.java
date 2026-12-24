@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.hop.ai.AiAuthKind;
 import org.apache.hop.ai.engine.AiModelCatalog;
 import org.apache.hop.ai.provider.IAiProvider;
 import org.apache.hop.core.Const;
@@ -233,11 +234,19 @@ public class AiProviderEditor extends MetadataEditor<AiProvider> {
     }
     IAiProvider provider = getMetadata().getProvider();
     Set<String> hidden = new HashSet<>();
-    if (provider != null && !provider.requiresApiKey()) {
+    if (shouldHideApiKey(provider)) {
       hidden.add(AiProvider.WIDGET_API_KEY);
     }
     widgets.setWidgetsHidden(getMetadata(), hidden);
     relayoutScrolledContent();
+  }
+
+  static boolean shouldHideApiKey(IAiProvider provider) {
+    if (provider == null || provider.requiresApiKey()) {
+      return false;
+    }
+    AiAuthKind authKind = provider.getAuthKind();
+    return authKind != AiAuthKind.API_KEY && authKind != AiAuthKind.CUSTOM;
   }
 
   private void relayoutScrolledContent() {
