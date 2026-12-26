@@ -17,6 +17,7 @@
 
 package org.apache.hop.ai.provider;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.exception.HopMissingPluginsException;
 import org.apache.hop.core.plugins.IPlugin;
@@ -29,6 +30,12 @@ public class AiProviderObjectFactory implements IHopMetadataObjectFactory {
   @Override
   public Object createObject(String id, Object parentObject)
       throws HopException, HopMissingPluginsException {
+    if (StringUtils.isBlank(id)) {
+      HopMissingPluginsException missing =
+          new HopMissingPluginsException("AI provider plugin id is missing or blank");
+      missing.addMissingPluginDetails(AiProviderPluginType.class, id);
+      throw missing;
+    }
     PluginRegistry registry = PluginRegistry.getInstance();
     IPlugin plugin = registry.findPluginWithId(AiProviderPluginType.class, id);
     if (plugin == null) {
@@ -37,13 +44,22 @@ public class AiProviderObjectFactory implements IHopMetadataObjectFactory {
       missing.addMissingPluginDetails(AiProviderPluginType.class, id);
       throw missing;
     }
-    return registry.loadClass(plugin);
+    Object instance = registry.loadClass(plugin);
+    if (instance instanceof IAiProvider provider) {
+      String[] ids = plugin.getIds();
+      provider.setPluginId(ids != null && ids.length > 0 ? ids[0] : id);
+      provider.setPluginName(plugin.getName());
+    }
+    return instance;
   }
 
   @Override
   public String getObjectId(Object object) throws HopException {
     if (!(object instanceof IAiProvider provider)) {
       throw new HopException("Object is not an IAiProvider but " + object.getClass().getName());
+    }
+    if (StringUtils.isBlank(provider.getPluginId())) {
+      throw new HopException("AI provider object has no pluginId: " + object.getClass().getName());
     }
     return provider.getPluginId();
   }

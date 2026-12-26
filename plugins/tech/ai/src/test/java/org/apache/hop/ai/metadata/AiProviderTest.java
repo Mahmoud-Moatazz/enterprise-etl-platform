@@ -19,11 +19,20 @@ package org.apache.hop.ai.metadata;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import org.apache.hop.ai.provider.AiProviderPluginType;
+import org.apache.hop.ai.providers.CustomOpenAiProvider;
 import org.apache.hop.ai.providers.OllamaProvider;
 import org.apache.hop.ai.providers.OpenAiProvider;
+import org.apache.hop.core.HopEnvironment;
+import org.apache.hop.core.metadata.SerializableMetadataProvider;
+import org.apache.hop.core.plugins.PluginRegistry;
+import org.apache.hop.metadata.serializer.json.JsonMetadataParser;
+import org.apache.hop.metadata.serializer.memory.MemoryMetadataProvider;
+import org.json.simple.JSONObject;
 import org.junit.jupiter.api.Test;
 
 class AiProviderTest {
@@ -135,5 +144,43 @@ class AiProviderTest {
     List<String> choices = provider.getModelNameChoices(null, null);
     assertTrue(choices.contains("gpt-4o"));
     assertTrue(choices.contains("gpt-4o-mini"));
+  }
+
+  @Test
+  void customOpenAiProviderRoundTripsWithoutNullKeyInExecutionSnapshot() throws Exception {
+    HopEnvironment.init();
+    assertTrue(
+        PluginRegistry.getInstance().findPluginWithId(AiProviderPluginType.class, "openai-custom")
+            != null);
+
+    AiProvider source = new AiProvider();
+    source.setName("ai_assistant_hop");
+    source.setProviderType("openai-custom");
+    source.setBaseUrl("https://example.invalid/v1");
+    source.setModelName("test-model");
+    source.setTemperature("0.2");
+
+    MemoryMetadataProvider metadata = new MemoryMetadataProvider();
+    metadata.getSerializer(AiProvider.class).save(source);
+
+    JsonMetadataParser<AiProvider> parser = new JsonMetadataParser<>(AiProvider.class, metadata);
+    JSONObject firstJson = parser.getJsonObject(source);
+    assertTrue(firstJson.toJSONString().contains("\"openai-custom\""));
+    assertFalse(firstJson.toJSONString().contains("\"null\""));
+
+    SerializableMetadataProvider snapshot = new SerializableMetadataProvider(metadata);
+    String snapshotJson = snapshot.toJson();
+    assertTrue(snapshotJson.contains("\"openai-custom\""));
+    assertFalse(snapshotJson.contains("\"null\""));
+
+    SerializableMetadataProvider reloaded = new SerializableMetadataProvider(snapshotJson);
+    AiProvider loaded = reloaded.getSerializer(AiProvider.class).load("ai_assistant_hop");
+    assertNotNull(loaded);
+    assertEquals("openai-custom", loaded.getPluginId());
+    assertNotNull(loaded.getPluginName());
+    assertTrue(loaded.getProvider() instanceof CustomOpenAiProvider);
+    assertEquals("https://example.invalid/v1", loaded.getBaseUrl());
+    assertEquals("test-model", loaded.getModelName());
+    assertEquals("0.2", loaded.getTemperature());
   }
 }

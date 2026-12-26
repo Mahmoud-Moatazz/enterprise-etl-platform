@@ -19,10 +19,14 @@ package org.apache.hop.core.metadata;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import org.apache.hop.core.Const;
 import org.apache.hop.core.exception.HopException;
+import org.apache.hop.core.exception.HopMissingPluginsException;
+import org.apache.hop.core.json.HopJson;
 import org.apache.hop.core.logging.HopLogStore;
 import org.apache.hop.core.logging.LogChannel;
 import org.apache.hop.metadata.api.HopMetadata;
@@ -41,6 +45,9 @@ import org.json.simple.JSONObject;
  */
 public class SerializableMetadataProvider extends MemoryMetadataProvider
     implements IHopMetadataProvider {
+
+  private static final String OPTIONAL_AI_PROVIDER_KEY = "ai-provider";
+
   public SerializableMetadataProvider() {
     super();
   }
@@ -164,13 +171,32 @@ public class SerializableMetadataProvider extends MemoryMetadataProvider
 
           IHopMetadataSerializer<IHopMetadata> serializer = getSerializer(managedClass);
 
-          // Loop over the metadata objects in the JSON for the given class...
+          // Loop over the metadata objects in the JSON for the given class.
+          // Parse each element as an isolated tree first so skipping an object referencing a
+          // missing plugin never corrupts the outer streaming parser position.
           //
-          jsonParser.nextToken(); // skip "{"
+          ObjectMapper objectMapper = HopJson.newMapper();
+          jsonParser.nextToken(); // skip "["
           while (jsonParser.nextToken() != JsonToken.END_ARRAY) {
-            IHopMetadata object = metadataParser.loadJsonObject(managedClass, jsonParser);
-            if (object != null) {
-              serializer.save(object);
+            JsonNode elementNode = objectMapper.readTree(jsonParser);
+            String elementJson = objectMapper.writeValueAsString(elementNode);
+            try (com.fasterxml.jackson.core.JsonParser elementParser =
+                jsonFactory.createParser(elementJson)) {
+              elementParser.nextToken();
+              IHopMetadata object = metadataParser.loadJsonObject(managedClass, elementParser);
+              if (object != null) {
+                serializer.save(object);
+              }
+            } catch (Exception e) {
+              if (OPTIONAL_AI_PROVIDER_KEY.equals(classKey) && hasMissingPluginCause(e)) {
+                String objectName =
+                    elementNode != null && elementNode.has("name")
+                        ? elementNode.get("name").asText("<unknown>")
+                        : "<unknown>";
+                logSkippedObject(objectName, managedClass, e);
+              } else {
+                throw e;
+              }
             }
           }
         }
@@ -178,6 +204,22 @@ public class SerializableMetadataProvider extends MemoryMetadataProvider
     } catch (Exception e) {
       throw new HopException("Error reading metadata from JSON", e);
     }
+  }
+
+  private static boolean hasMissingPluginCause(Throwable throwable) {
+    Throwable current = throwable;
+    int depth = 0;
+    while (current != null && depth++ < 32) {
+      if (current instanceof HopMissingPluginsException) {
+        return true;
+      }
+      Throwable next = current.getCause();
+      if (next == current) {
+        break;
+      }
+      current = next;
+    }
+    return false;
   }
 
   /**

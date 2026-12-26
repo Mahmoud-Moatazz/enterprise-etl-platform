@@ -20,14 +20,25 @@ package org.apache.hop.core.metadata;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
+import java.util.Map;
+import org.apache.hop.ai.provider.AiProviderPluginType;
+import org.apache.hop.ai.provider.BaseAiProvider;
+import org.apache.hop.ai.provider.IAiProvider;
 import org.apache.hop.core.exception.HopException;
+import org.apache.hop.core.plugins.Plugin;
+import org.apache.hop.core.plugins.PluginRegistry;
 import org.apache.hop.core.util.TestUtil;
 import org.apache.hop.junit.rules.RestoreHopEngineEnvironmentExtension;
+import org.apache.hop.metadata.api.HopMetadata;
+import org.apache.hop.metadata.api.HopMetadataBase;
+import org.apache.hop.metadata.api.HopMetadataProperty;
 import org.apache.hop.metadata.api.IHopMetadata;
 import org.apache.hop.metadata.api.IHopMetadataProvider;
 import org.apache.hop.metadata.api.IHopMetadataSerializer;
+import org.apache.hop.metadata.plugin.MetadataPluginType;
 import org.apache.hop.metadata.serializer.memory.MemoryMetadataProvider;
 import org.apache.hop.server.HopServerMeta;
 import org.junit.jupiter.api.BeforeEach;
@@ -118,6 +129,205 @@ class SerializableMetadataProviderTest {
     //
     SerializableMetadataProvider roundTripped = new SerializableMetadataProvider(target.toJson());
     assertNotNull(roundTripped.getSerializer(HopServerMeta.class).load("server1"));
+  }
+
+  @Test
+  void testMalformedRootJsonStillThrowsHopException() {
+    assertThrows(HopException.class, () -> new SerializableMetadataProvider("{not-json"));
+  }
+
+  @Test
+  void testMissingPluginObjectIsSkippedAndSubsequentObjectsStillLoad() throws Exception {
+    PluginRegistry registry = PluginRegistry.getInstance();
+    PluginRegistry.addPluginType(AiProviderPluginType.getInstance());
+    PluginRegistry.addPluginType(MetadataPluginType.getInstance());
+    Plugin customPlugin =
+        new Plugin(
+            new String[] {"openai-custom"},
+            AiProviderPluginType.class,
+            IAiProvider.class,
+            "",
+            "Custom (OpenAI compatible)",
+            "Test",
+            "",
+            false,
+            false,
+            Map.of(IAiProvider.class, TestAiBackend.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    Plugin metadataPlugin =
+        new Plugin(
+            new String[] {"ai-provider"},
+            MetadataPluginType.class,
+            IHopMetadata.class,
+            "",
+            "AI Provider",
+            "Test",
+            "",
+            false,
+            false,
+            Map.of(IHopMetadata.class, TestAiMetadata.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    registry.registerPlugin(AiProviderPluginType.class, customPlugin);
+    registry.registerPlugin(MetadataPluginType.class, metadataPlugin);
+
+    String json =
+        "{"
+            + "\"server\":[{\"name\":\"s1\",\"hostname\":\"h1\",\"port\":\"8080\"}],"
+            + "\"ai-provider\":["
+            + "{\"name\":\"first-valid\",\"provider\":{\"openai-custom\":{}}},"
+            + "{\"name\":\"broken-null\",\"provider\":{\"null\":{}}},"
+            + "{\"name\":\"broken-unknown\",\"provider\":{\"does-not-exist\":{}}},"
+            + "{\"name\":\"last-valid\",\"provider\":{\"openai-custom\":{}}}"
+            + "]"
+            + "}";
+
+    SerializableMetadataProvider reloaded = new SerializableMetadataProvider(json);
+    assertNotNull(reloaded.getSerializer(HopServerMeta.class).load("s1"));
+    IHopMetadataSerializer<TestAiMetadata> aiSerializer =
+        reloaded.getSerializer(TestAiMetadata.class);
+    TestAiMetadata first = aiSerializer.load("first-valid");
+    TestAiMetadata last = aiSerializer.load("last-valid");
+    assertNotNull(first);
+    assertNotNull(first.provider);
+    assertEquals("openai-custom", first.provider.getPluginId());
+    assertEquals("Custom (OpenAI compatible)", first.provider.getPluginName());
+    assertNull(aiSerializer.load("broken-null"));
+    assertNull(aiSerializer.load("broken-unknown"));
+    assertNotNull(last);
+    assertNotNull(last.provider);
+    assertEquals("openai-custom", last.provider.getPluginId());
+  }
+
+  @Test
+  void testNonAiMissingPluginFailureIsNotSkipped() throws Exception {
+    PluginRegistry registry = PluginRegistry.getInstance();
+    PluginRegistry.addPluginType(AiProviderPluginType.getInstance());
+    PluginRegistry.addPluginType(MetadataPluginType.getInstance());
+    Plugin nonAiMetadataPlugin =
+        new Plugin(
+            new String[] {"test-non-ai-provider"},
+            MetadataPluginType.class,
+            IHopMetadata.class,
+            "",
+            "Non-AI Test Metadata",
+            "Test",
+            "",
+            false,
+            false,
+            Map.of(IHopMetadata.class, TestNonAiMetadata.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    registry.registerPlugin(MetadataPluginType.class, nonAiMetadataPlugin);
+
+    String json =
+        "{"
+            + "\"test-non-ai-provider\":["
+            + "{\"name\":\"broken-core\",\"provider\":{\"does-not-exist\":{}}}"
+            + "]"
+            + "}";
+
+    assertThrows(HopException.class, () -> new SerializableMetadataProvider(json));
+  }
+
+  @Test
+  void testNonMissingPluginErrorInAiProviderIsNotSkipped() throws Exception {
+    PluginRegistry registry = PluginRegistry.getInstance();
+    PluginRegistry.addPluginType(AiProviderPluginType.getInstance());
+    PluginRegistry.addPluginType(MetadataPluginType.getInstance());
+    Plugin customPlugin =
+        new Plugin(
+            new String[] {"openai-custom"},
+            AiProviderPluginType.class,
+            IAiProvider.class,
+            "",
+            "Custom (OpenAI compatible)",
+            "Test",
+            "",
+            false,
+            false,
+            Map.of(IAiProvider.class, TestAiBackend.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    Plugin metadataPlugin =
+        new Plugin(
+            new String[] {"ai-provider"},
+            MetadataPluginType.class,
+            IHopMetadata.class,
+            "",
+            "AI Provider",
+            "Test",
+            "",
+            false,
+            false,
+            Map.of(IHopMetadata.class, TestAiMetadata.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    registry.registerPlugin(AiProviderPluginType.class, customPlugin);
+    registry.registerPlugin(MetadataPluginType.class, metadataPlugin);
+
+    // Invalid integer value for non-plugin field triggers NumberFormatException (not
+    // HopMissingPluginsException) and must NOT be skipped.
+    String json =
+        "{\"ai-provider\":[{\"name\":\"corrupt\",\"provider\":{\"openai-custom\":{}},\"timeoutSeconds\":\"not-a-number\"}]}";
+    assertThrows(HopException.class, () -> new SerializableMetadataProvider(json));
+  }
+
+  public static class TestAiBackend extends BaseAiProvider {}
+
+  @HopMetadata(key = "ai-provider", name = "AI Provider", description = "Test")
+  public static class TestAiMetadata extends HopMetadataBase implements IHopMetadata {
+    @HopMetadataProperty(key = "provider")
+    private IAiProvider provider;
+
+    @HopMetadataProperty(key = "timeoutSeconds")
+    private int timeoutSeconds;
+
+    public IAiProvider getProvider() {
+      return provider;
+    }
+
+    public void setProvider(IAiProvider provider) {
+      this.provider = provider;
+    }
+
+    public int getTimeoutSeconds() {
+      return timeoutSeconds;
+    }
+
+    public void setTimeoutSeconds(int timeoutSeconds) {
+      this.timeoutSeconds = timeoutSeconds;
+    }
+  }
+
+  @HopMetadata(key = "test-non-ai-provider", name = "Non-AI Test Metadata", description = "Test")
+  public static class TestNonAiMetadata extends HopMetadataBase implements IHopMetadata {
+    @HopMetadataProperty(key = "provider")
+    private IAiProvider provider;
+
+    public IAiProvider getProvider() {
+      return provider;
+    }
+
+    public void setProvider(IAiProvider provider) {
+      this.provider = provider;
+    }
   }
 
   /** Delegates everything but throws when one specific object is loaded. */

@@ -24,9 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import java.util.Map;
 import org.apache.hop.ai.AiAuthKind;
 import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.exception.HopMissingPluginsException;
+import org.apache.hop.core.plugins.Plugin;
 import org.apache.hop.core.plugins.PluginRegistry;
 import org.apache.hop.metadata.api.HopMetadataPropertyType;
 import org.junit.jupiter.api.Test;
@@ -63,6 +66,58 @@ class AiProviderPluginTypeTest {
     PluginRegistry.addPluginType(AiProviderPluginType.getInstance());
     AiProviderObjectFactory factory = new AiProviderObjectFactory();
     assertThrows(HopMissingPluginsException.class, () -> factory.createObject("missing", null));
+  }
+
+  @Test
+  void objectFactoryRejectsNullAndBlankIds() {
+    AiProviderObjectFactory factory = new AiProviderObjectFactory();
+    assertThrows(HopMissingPluginsException.class, () -> factory.createObject(null, null));
+    assertThrows(HopMissingPluginsException.class, () -> factory.createObject("", null));
+    assertThrows(HopMissingPluginsException.class, () -> factory.createObject("   ", null));
+  }
+
+  @Test
+  void objectFactoryInitializesPluginIdAndName() throws Exception {
+    PluginRegistry registry = PluginRegistry.getInstance();
+    PluginRegistry.addPluginType(AiProviderPluginType.getInstance());
+    Plugin plugin =
+        new Plugin(
+            new String[] {"openai-custom"},
+            AiProviderPluginType.class,
+            IAiProvider.class,
+            "",
+            "Custom (OpenAI compatible)",
+            "Test custom provider",
+            "",
+            false,
+            false,
+            Map.of(IAiProvider.class, FakeProvider.class.getName()),
+            List.of(),
+            null,
+            null,
+            null,
+            false);
+    registry.registerPlugin(AiProviderPluginType.class, plugin);
+    try {
+      AiProviderObjectFactory factory = new AiProviderObjectFactory();
+      IAiProvider created = (IAiProvider) factory.createObject("openai-custom", null);
+      assertNotNull(created);
+      assertEquals("openai-custom", created.getPluginId());
+      assertEquals("Custom (OpenAI compatible)", created.getPluginName());
+      assertEquals("openai-custom", factory.getObjectId(created));
+    } finally {
+      registry.removePlugin(AiProviderPluginType.class, plugin);
+    }
+  }
+
+  @Test
+  void objectFactoryRejectsProviderWithoutPluginId() {
+    AiProviderObjectFactory factory = new AiProviderObjectFactory();
+    FakeProvider provider = new FakeProvider();
+    provider.setPluginId(null);
+    assertThrows(HopException.class, () -> factory.getObjectId(provider));
+    provider.setPluginId("   ");
+    assertThrows(HopException.class, () -> factory.getObjectId(provider));
   }
 
   @Test
@@ -112,5 +167,5 @@ class AiProviderPluginTypeTest {
       image = "fake.svg",
       documentationUrl = "/docs/fake.html",
       classLoaderGroup = "hop-ai")
-  static class FakeProvider extends BaseAiProvider {}
+  public static class FakeProvider extends BaseAiProvider {}
 }
