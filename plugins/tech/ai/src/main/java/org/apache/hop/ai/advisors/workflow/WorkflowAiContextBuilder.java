@@ -24,6 +24,7 @@ import org.apache.hop.ai.advisor.AiAdvisorPrompt;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
 import org.apache.hop.ai.config.HopAiConfigSingleton;
+import org.apache.hop.ai.discovery.AiPluginCatalogCache;
 import org.apache.hop.ai.engine.AiAdvisorMetadataContext;
 import org.apache.hop.ai.engine.AiCheckResultsSerializer;
 import org.apache.hop.ai.engine.AiM2PromptSupport;
@@ -206,6 +207,11 @@ public final class WorkflowAiContextBuilder {
   }
 
   static String serializeActionCatalog() {
+    return AiPluginCatalogCache.getOrComputeActionCatalogJson(
+        MAX_CATALOG_ENTRIES, () -> buildActionCatalogJson(MAX_CATALOG_ENTRIES));
+  }
+
+  static String buildActionCatalogJson(int maxEntries) {
     StringBuilder json = new StringBuilder();
     json.append("{\"actions\":[");
     PluginRegistry registry = PluginRegistry.getInstance();
@@ -216,7 +222,7 @@ public final class WorkflowAiContextBuilder {
             .thenComparing(IPlugin::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
     int count = 0;
     for (IPlugin plugin : plugins) {
-      if (count >= MAX_CATALOG_ENTRIES) {
+      if (count >= maxEntries) {
         break;
       }
       if (plugin.getIds() == null || plugin.getIds().length == 0) {

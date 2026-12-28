@@ -29,6 +29,7 @@ import org.apache.hop.ai.advisor.AiProposalBatchValidation;
 import org.apache.hop.ai.advisor.AiProposalValidation;
 import org.apache.hop.ai.advisor.IAiAdvisor;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.discovery.DatabaseMetadataCache;
 import org.apache.hop.ai.discovery.PipelineDatabaseDiscoveryToolExecutor;
 import org.apache.hop.ai.discovery.PipelineDiscoveryToolExecutor;
 import org.apache.hop.ai.engine.AiProposalPreview;
@@ -176,9 +177,11 @@ public class PipelineAiAdvisor implements IAiAdvisor, IAiToolAwareAdvisor {
         request.getMetadataProvider() != null
             ? request.getMetadataProvider()
             : pipelineMeta.getMetadataProvider();
+    DatabaseMetadataCache sessionCache = DatabaseMetadataCache.forHopGui(hopGuiFrom(request));
     return new CompositeAiToolExecutor(
         new PipelineDiscoveryToolExecutor(),
-        new PipelineDatabaseDiscoveryToolExecutor(metadataProvider, request.getVariables()));
+        new PipelineDatabaseDiscoveryToolExecutor(
+            metadataProvider, request.getVariables(), sessionCache));
   }
 
   @Override

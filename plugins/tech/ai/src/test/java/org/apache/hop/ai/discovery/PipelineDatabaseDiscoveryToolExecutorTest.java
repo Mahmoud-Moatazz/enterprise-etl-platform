@@ -104,4 +104,22 @@ class PipelineDatabaseDiscoveryToolExecutorTest {
                 .build());
     assertTrue(unknownTool.contains("Unsupported tool"));
   }
+
+  @Test
+  void acceptsInjectedSessionCacheAndDoesNotCacheErrors() throws Exception {
+    MemoryMetadataProvider provider = new MemoryMetadataProvider();
+    DatabaseMetadataCache cache = new DatabaseMetadataCache();
+    PipelineDatabaseDiscoveryToolExecutor executor =
+        new PipelineDatabaseDiscoveryToolExecutor(provider, new Variables(), cache);
+
+    String missing =
+        executor.execute(
+            ToolExecutionRequest.builder()
+                .id("db-c1")
+                .name(PipelineDatabaseDiscoveryToolExecutor.TOOL_INSPECT_CONNECTION)
+                .arguments("{\"connectionName\":\"MISSING\"}")
+                .build());
+    assertTrue(missing.contains("\"status\":\"CONNECTION_NOT_FOUND\""));
+    assertEquals(0, cache.size());
+  }
 }

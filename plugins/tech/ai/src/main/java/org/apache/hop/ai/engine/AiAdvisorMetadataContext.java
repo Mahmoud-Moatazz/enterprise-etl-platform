@@ -20,11 +20,13 @@ package org.apache.hop.ai.engine;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import org.apache.hop.ai.advisor.AiAdvisorMetadataSelection;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
+import org.apache.hop.ai.discovery.AiPluginCatalogCache;
 import org.apache.hop.core.Const;
 import org.apache.hop.core.database.DatabasePluginType;
 import org.apache.hop.core.plugins.IPlugin;
@@ -140,27 +142,39 @@ public final class AiAdvisorMetadataContext {
    */
   @SuppressWarnings("unchecked")
   public static String serializeTypeKeys(IHopMetadataProvider metadataProvider) {
-    List<JSONObject> listed = new ArrayList<>();
-    if (metadataProvider != null) {
-      for (Class<IHopMetadata> metadataClass : metadataProvider.getMetadataClasses()) {
-        HopMetadata annotation = HopMetadataUtil.getHopMetadataAnnotation(metadataClass);
-        if (annotation == null || Utils.isEmpty(annotation.key())) {
-          continue;
-        }
-        JSONObject type = new JSONObject();
-        type.put("key", annotation.key());
-        type.put("name", typeLabel(metadataClass, annotation));
-        listed.add(type);
-      }
+    if (metadataProvider == null) {
+      return "{\"types\":[]}";
     }
-    listed.sort(
-        Comparator.comparing(
-            type -> String.valueOf(type.get("name")), String.CASE_INSENSITIVE_ORDER));
-    JSONArray types = new JSONArray();
-    types.addAll(listed);
-    JSONObject root = new JSONObject();
-    root.put("types", types);
-    return root.toJSONString();
+    List<Class<IHopMetadata>> metadataClasses = metadataProvider.getMetadataClasses();
+    if (metadataClasses == null || metadataClasses.isEmpty()) {
+      return "{\"types\":[]}";
+    }
+    List<String> classNames = metadataClasses.stream().map(Class::getName).sorted().toList();
+    String localeTag = Locale.getDefault().toLanguageTag();
+    return AiPluginCatalogCache.getOrComputeTypeKeysJson(
+        localeTag,
+        classNames,
+        () -> {
+          List<JSONObject> listed = new ArrayList<>();
+          for (Class<IHopMetadata> metadataClass : metadataClasses) {
+            HopMetadata annotation = HopMetadataUtil.getHopMetadataAnnotation(metadataClass);
+            if (annotation == null || Utils.isEmpty(annotation.key())) {
+              continue;
+            }
+            JSONObject type = new JSONObject();
+            type.put("key", annotation.key());
+            type.put("name", typeLabel(metadataClass, annotation));
+            listed.add(type);
+          }
+          listed.sort(
+              Comparator.comparing(
+                  type -> String.valueOf(type.get("name")), String.CASE_INSENSITIVE_ORDER));
+          JSONArray types = new JSONArray();
+          types.addAll(listed);
+          JSONObject root = new JSONObject();
+          root.put("types", types);
+          return root.toJSONString();
+        });
   }
 
   public static void appendTypeKeys(StringBuilder prompt, IHopMetadataProvider metadataProvider) {
@@ -179,28 +193,31 @@ public final class AiAdvisorMetadataContext {
    */
   @SuppressWarnings("unchecked")
   public static String serializeDatabaseCatalog() {
-    JSONArray databases = new JSONArray();
-    PluginRegistry registry = PluginRegistry.getInstance();
-    List<IPlugin> plugins = new ArrayList<>(registry.getPlugins(DatabasePluginType.class));
-    plugins.sort(
-        Comparator.comparing(
-            IPlugin::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
-    for (IPlugin plugin : plugins) {
-      if (plugin.getIds() == null || plugin.getIds().length == 0) {
-        continue;
-      }
-      String id = plugin.getIds()[0];
-      if (Utils.isEmpty(id) || "NONE".equalsIgnoreCase(id)) {
-        continue;
-      }
-      JSONObject entry = new JSONObject();
-      entry.put("id", id);
-      entry.put("name", plugin.getName());
-      databases.add(entry);
-    }
-    JSONObject root = new JSONObject();
-    root.put("databases", databases);
-    return root.toJSONString();
+    return AiPluginCatalogCache.getOrComputeDatabaseCatalogJson(
+        () -> {
+          JSONArray databases = new JSONArray();
+          PluginRegistry registry = PluginRegistry.getInstance();
+          List<IPlugin> plugins = new ArrayList<>(registry.getPlugins(DatabasePluginType.class));
+          plugins.sort(
+              Comparator.comparing(
+                  IPlugin::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
+          for (IPlugin plugin : plugins) {
+            if (plugin.getIds() == null || plugin.getIds().length == 0) {
+              continue;
+            }
+            String id = plugin.getIds()[0];
+            if (Utils.isEmpty(id) || "NONE".equalsIgnoreCase(id)) {
+              continue;
+            }
+            JSONObject entry = new JSONObject();
+            entry.put("id", id);
+            entry.put("name", plugin.getName());
+            databases.add(entry);
+          }
+          JSONObject root = new JSONObject();
+          root.put("databases", databases);
+          return root.toJSONString();
+        });
   }
 
   public static void appendDatabaseCatalog(StringBuilder prompt) {

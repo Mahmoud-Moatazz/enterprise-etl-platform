@@ -418,7 +418,9 @@ class DatabaseConnectionDiscoveryServiceTest {
     assertFalse(wrongCatalog.isSuccess());
     assertEquals(DatabaseDiscoveryResult.STATUS_TABLE_NOT_FOUND, wrongCatalog.getStatus());
 
-    assertEquals(6, closedCount.get());
+    // 4 distinct JDBC sessions: inspectConnection, two-part/split (1 hit), three-part case
+    // variants (1 hit), and wrong-catalog lookup (TABLE_NOT_FOUND, not cached).
+    assertEquals(4, closedCount.get());
   }
 
   @Test

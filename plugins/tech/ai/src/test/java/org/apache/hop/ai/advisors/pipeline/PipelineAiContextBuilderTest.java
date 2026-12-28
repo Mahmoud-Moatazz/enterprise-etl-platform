@@ -17,6 +17,7 @@
 
 package org.apache.hop.ai.advisors.pipeline;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.when;
 import java.net.URL;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hop.ai.advisor.AiAdvisorMetadataSelection;
 import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
@@ -33,10 +35,13 @@ import org.apache.hop.ai.engine.AiAdvisorMetadataContextTest.TestMetadataProvide
 import org.apache.hop.ai.metadata.AiProvider;
 import org.apache.hop.ai.providers.OpenAiProvider;
 import org.apache.hop.core.database.DatabaseMeta;
+import org.apache.hop.core.exception.HopException;
 import org.apache.hop.core.gui.Point;
 import org.apache.hop.core.plugins.Plugin;
 import org.apache.hop.core.plugins.TransformPluginType;
 import org.apache.hop.core.variables.Variables;
+import org.apache.hop.metadata.api.IHopMetadata;
+import org.apache.hop.metadata.api.IHopMetadataSerializer;
 import org.apache.hop.metadata.serializer.memory.MemoryMetadataProvider;
 import org.apache.hop.pipeline.PipelineHopMeta;
 import org.apache.hop.pipeline.PipelineMeta;
@@ -270,5 +275,81 @@ class PipelineAiContextBuilderTest {
     assertTrue(included.contains("Selected metadata JSON"));
     assertTrue(included.contains("sales-db"));
     assertFalse(included.contains("sk-hidden"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void appendConfiguredDatabaseConnectionsLoadsMetadataOnlyOnce() throws Exception {
+    DatabaseMeta crm = mock(DatabaseMeta.class);
+    when(crm.getName()).thenReturn("CRM_DB");
+    when(crm.getPluginId()).thenReturn("POSTGRESQL");
+    when(crm.getDatabaseName()).thenReturn("crm");
+
+    AtomicInteger listCalls = new AtomicInteger();
+    AtomicInteger loadCalls = new AtomicInteger();
+    IHopMetadataSerializer<DatabaseMeta> serializer = mock(IHopMetadataSerializer.class);
+    when(serializer.listObjectNames())
+        .thenAnswer(
+            inv -> {
+              listCalls.incrementAndGet();
+              return List.of("CRM_DB");
+            });
+    when(serializer.load("CRM_DB"))
+        .thenAnswer(
+            inv -> {
+              loadCalls.incrementAndGet();
+              return crm;
+            });
+
+    MemoryMetadataProvider provider =
+        new MemoryMetadataProvider() {
+          @Override
+          public <T extends IHopMetadata> IHopMetadataSerializer<T> getSerializer(
+              Class<T> managedClass) throws HopException {
+            if (DatabaseMeta.class.equals(managedClass)) {
+              return (IHopMetadataSerializer<T>) serializer;
+            }
+            return super.getSerializer(managedClass);
+          }
+        };
+
+    StringBuilder prompt = new StringBuilder();
+    PipelineAiContextBuilder.appendConfiguredDatabaseConnections(prompt, provider, new Variables());
+
+    assertEquals(1, listCalls.get());
+    assertEquals(1, loadCalls.get());
+    assertTrue(prompt.toString().contains("Configured database connections JSON:"));
+    assertTrue(prompt.toString().contains("\"name\":\"CRM_DB\""));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void appendConfiguredDatabaseConnectionsSkipsSectionWhenEmpty() throws Exception {
+    AtomicInteger listCalls = new AtomicInteger();
+    IHopMetadataSerializer<DatabaseMeta> serializer = mock(IHopMetadataSerializer.class);
+    when(serializer.listObjectNames())
+        .thenAnswer(
+            inv -> {
+              listCalls.incrementAndGet();
+              return List.of();
+            });
+
+    MemoryMetadataProvider provider =
+        new MemoryMetadataProvider() {
+          @Override
+          public <T extends IHopMetadata> IHopMetadataSerializer<T> getSerializer(
+              Class<T> managedClass) throws HopException {
+            if (DatabaseMeta.class.equals(managedClass)) {
+              return (IHopMetadataSerializer<T>) serializer;
+            }
+            return super.getSerializer(managedClass);
+          }
+        };
+
+    StringBuilder prompt = new StringBuilder();
+    PipelineAiContextBuilder.appendConfiguredDatabaseConnections(prompt, provider, new Variables());
+
+    assertEquals(1, listCalls.get());
+    assertFalse(prompt.toString().contains("Configured database connections JSON:"));
   }
 }

@@ -36,6 +36,7 @@ import org.apache.hop.ai.advisors.AiAdvisorInclusions;
 import org.apache.hop.ai.advisors.workflow.WorkflowAiAdvisor;
 import org.apache.hop.ai.config.HopAiConfig;
 import org.apache.hop.ai.config.HopAiConfigSingleton;
+import org.apache.hop.ai.discovery.DatabaseMetadataCache;
 import org.apache.hop.ai.engine.AiAdvisorEngine;
 import org.apache.hop.ai.engine.AiAdvisorExtraContext;
 import org.apache.hop.ai.engine.AiClipboardProposals;
@@ -1188,6 +1189,9 @@ public class AiAdvisorSessionPane extends Composite {
       store.fireChanged();
 
       // Log widgets are SWT; read them on this UI thread before the background worker starts.
+      // Also attach eager shell-dispose cleanup for the session DB metadata cache on this UI
+      // thread.
+      DatabaseMetadataCache.forHopGui(org.apache.hop.ui.hopgui.HopGui.peekInstance());
       final String logExcerpt =
           target.getLogSupplier() != null ? target.getLogSupplier().get() : null;
       final org.eclipse.swt.widgets.Display sharedDisplay = resolveSharedDisplay();

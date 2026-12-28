@@ -147,6 +147,7 @@ public class TransformDiscoveryService {
 
   private final Supplier<Collection<IPlugin>> catalogSupplier;
   private final TransformMetaLoader metaLoader;
+  private final AiPluginCatalogCache.TransformCache cache;
   private final ObjectMapper mapper = HopJson.newMapper();
 
   public TransformDiscoveryService() {
@@ -160,52 +161,72 @@ public class TransformDiscoveryService {
             meta.setDefault();
           }
           return meta;
-        });
+        },
+        AiPluginCatalogCache.globalTransformCache());
   }
 
   public TransformDiscoveryService(
       Supplier<Collection<IPlugin>> catalogSupplier, TransformMetaLoader metaLoader) {
+    this(catalogSupplier, metaLoader, new AiPluginCatalogCache.TransformCache());
+  }
+
+  private TransformDiscoveryService(
+      Supplier<Collection<IPlugin>> catalogSupplier,
+      TransformMetaLoader metaLoader,
+      AiPluginCatalogCache.TransformCache cache) {
     this.catalogSupplier = Objects.requireNonNull(catalogSupplier, "catalogSupplier");
     this.metaLoader = Objects.requireNonNull(metaLoader, "metaLoader");
+    this.cache = Objects.requireNonNull(cache, "cache");
   }
 
   public static TransformDiscoveryService getDefault() {
     return new TransformDiscoveryService();
   }
 
-  /** Returns a fresh sorted snapshot of all registered transform plugins. */
-  public List<TransformCatalogEntry> listCatalog() {
-    Collection<IPlugin> rawPlugins = catalogSupplier.get();
-    if (rawPlugins == null || rawPlugins.isEmpty()) {
-      return List.of();
-    }
-    List<TransformCatalogEntry> entries = new ArrayList<>();
-    for (IPlugin plugin : rawPlugins) {
-      TransformCatalogEntry entry = toEntry(plugin, null);
-      if (entry != null) {
-        entries.add(entry);
-      }
-    }
-    entries.sort(
-        Comparator.comparing(
-                TransformCatalogEntry::getCategory,
-                Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
-            .thenComparing(
-                TransformCatalogEntry::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
-            .thenComparing(
-                TransformCatalogEntry::getPluginId,
-                Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
-    return List.copyOf(entries);
+  /** Clears the backing transform catalog and inspection cache. */
+  public void clearCache() {
+    cache.clear();
   }
 
-  /** Returns installed transform category names mapped to plugin counts. */
+  /** Returns the cached sorted immutable snapshot of all registered transform plugins. */
+  public List<TransformCatalogEntry> listCatalog() {
+    return loadCatalogSnapshot().entries();
+  }
+
+  /** Returns cached installed transform category names mapped to plugin counts. */
   public Map<String, Integer> listCategories() {
-    Map<String, Integer> counts = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    for (TransformCatalogEntry entry : listCatalog()) {
-      String category = Utils.isEmpty(entry.getCategory()) ? "Uncategorized" : entry.getCategory();
-      counts.merge(category, 1, Integer::sum);
-    }
-    return Collections.unmodifiableMap(counts);
+    return loadCatalogSnapshot().categories();
+  }
+
+  private AiPluginCatalogCache.TransformCatalogSnapshot loadCatalogSnapshot() {
+    return cache.getOrComputeCatalog(
+        () -> {
+          Collection<IPlugin> rawPlugins = catalogSupplier.get();
+          if (rawPlugins == null || rawPlugins.isEmpty()) {
+            return new AiPluginCatalogCache.TransformCatalogSnapshot(List.of(), Map.of());
+          }
+          List<TransformCatalogEntry> entries = new ArrayList<>();
+          for (IPlugin plugin : rawPlugins) {
+            TransformCatalogEntry entry = toEntry(plugin, null);
+            if (entry != null) {
+              entries.add(entry);
+            }
+          }
+          entries.sort(
+              Comparator.comparing(
+                      TransformCatalogEntry::getCategory,
+                      Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+                  .thenComparing(
+                      TransformCatalogEntry::getName,
+                      Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+                  .thenComparing(
+                      TransformCatalogEntry::getPluginId,
+                      Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
+          List<TransformCatalogEntry> immutableEntries = List.copyOf(entries);
+          Map<String, Integer> categories =
+              Collections.unmodifiableMap(listCategoriesFromEntries(immutableEntries));
+          return new AiPluginCatalogCache.TransformCatalogSnapshot(immutableEntries, categories);
+        });
   }
 
   /** Searches registered transform plugins by functional description, name, keywords, or ID. */
@@ -276,6 +297,12 @@ public class TransformDiscoveryService {
           .inspectionStatus(TransformInspectionResult.STATUS_NOT_FOUND)
           .limitations(List.of("Plugin ID was empty."))
           .build();
+    }
+
+    String normalizedKey = AiPluginCatalogCache.TransformCache.normalize(requested);
+    TransformInspectionResult cached = cache.getInspection(normalizedKey);
+    if (cached != null) {
+      return cached;
     }
 
     IPlugin matchedPlugin = findPlugin(requested);
@@ -350,30 +377,38 @@ public class TransformDiscoveryService {
           "Stream I/O is marked dynamic and may depend on upstream fields or runtime configuration.");
     }
 
-    return TransformInspectionResult.builder()
-        .found(true)
-        .requestedPluginId(requested)
-        .entry(enrichedEntry)
-        .io(ioCapability)
-        .fields(List.copyOf(fields))
-        .inspectionStatus(status)
-        .limitations(List.copyOf(limitations))
-        .build();
+    TransformInspectionResult result =
+        TransformInspectionResult.builder()
+            .found(true)
+            .requestedPluginId(requested)
+            .entry(enrichedEntry)
+            .io(ioCapability)
+            .fields(List.copyOf(fields))
+            .inspectionStatus(status)
+            .limitations(List.copyOf(limitations))
+            .build();
+    cache.putInspection(result);
+    return result;
   }
 
   public String toCatalogSummaryJson(int maxPreviewTransforms) {
-    List<TransformCatalogEntry> entries = listCatalog();
-    Map<String, Object> root = new LinkedHashMap<>();
-    root.put("totalInstalledTransforms", entries.size());
-    root.put("categories", listCategoriesFromEntries(entries));
     int limit = clampLimit(maxPreviewTransforms, 40, 180);
-    List<Map<String, Object>> preview = new ArrayList<>();
-    for (int i = 0; i < Math.min(entries.size(), limit); i++) {
-      preview.add(compactEntryMap(entries.get(i)));
-    }
-    root.put("transforms", preview);
-    root.put("truncated", entries.size() > limit);
-    return writeJson(root);
+    return cache.getOrComputeCatalogSummaryJson(
+        limit,
+        () -> {
+          AiPluginCatalogCache.TransformCatalogSnapshot snapshot = loadCatalogSnapshot();
+          List<TransformCatalogEntry> entries = snapshot.entries();
+          Map<String, Object> root = new LinkedHashMap<>();
+          root.put("totalInstalledTransforms", entries.size());
+          root.put("categories", snapshot.categories());
+          List<Map<String, Object>> preview = new ArrayList<>();
+          for (int i = 0; i < Math.min(entries.size(), limit); i++) {
+            preview.add(compactEntryMap(entries.get(i)));
+          }
+          root.put("transforms", preview);
+          root.put("truncated", entries.size() > limit);
+          return writeJson(root);
+        });
   }
 
   public String toSearchResultsJson(List<TransformSearchMatch> matches) {

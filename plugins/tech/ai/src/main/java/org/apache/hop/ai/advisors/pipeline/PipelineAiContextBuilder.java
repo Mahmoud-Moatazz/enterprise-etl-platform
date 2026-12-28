@@ -24,6 +24,7 @@ import org.apache.hop.ai.advisor.AiAdvisorRequest;
 import org.apache.hop.ai.advisors.AiAdvisorInclusions;
 import org.apache.hop.ai.config.HopAiConfigSingleton;
 import org.apache.hop.ai.discovery.DatabaseConnectionDiscoveryService;
+import org.apache.hop.ai.discovery.DatabaseDiscoveryResult;
 import org.apache.hop.ai.discovery.TransformDiscoveryService;
 import org.apache.hop.ai.discovery.TransformSearchMatch;
 import org.apache.hop.ai.engine.AiAdvisorMetadataContext;
@@ -238,10 +239,11 @@ public final class PipelineAiContextBuilder {
     }
     DatabaseConnectionDiscoveryService dbDiscovery =
         new DatabaseConnectionDiscoveryService(metadataProvider, variables);
-    if (!dbDiscovery.listConnections().getConnections().isEmpty()) {
+    DatabaseDiscoveryResult listed = dbDiscovery.listConnections();
+    if (!listed.getConnections().isEmpty()) {
       prompt
           .append("Configured database connections JSON:\n")
-          .append(dbDiscovery.toConnectionNamesSummaryJson())
+          .append(dbDiscovery.toConnectionNamesSummaryJson(listed))
           .append("\n\n");
     }
   }

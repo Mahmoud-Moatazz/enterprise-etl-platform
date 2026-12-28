@@ -17,18 +17,40 @@
 
 package org.apache.hop.ai.engine;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import org.apache.hop.core.json.HopJson;
 
-/** Combines multiple {@link IAiToolExecutor} providers and routes tool calls by tool name. */
+/**
+ * Combines multiple {@link IAiToolExecutor} providers, routes tool calls by tool name, and memoizes
+ * successful read-only discovery responses for the lifetime of a single AI request turn.
+ */
 public class CompositeAiToolExecutor implements IAiToolExecutor {
+
+  private static final Set<String> MEMOIZABLE_READ_ONLY_TOOLS =
+      Set.of(
+          "list_transform_categories",
+          "search_transforms",
+          "inspect_transform",
+          "list_database_connections",
+          "inspect_database_connection",
+          "inspect_database_table");
 
   private final List<ToolSpecification> allSpecifications;
   private final Map<String, IAiToolExecutor> routes;
+  private final ConcurrentHashMap<String, String> turnMemo = new ConcurrentHashMap<>();
+  private final ObjectMapper mapper = HopJson.newMapper();
 
   public CompositeAiToolExecutor(IAiToolExecutor... executors) {
     List<ToolSpecification> specs = new ArrayList<>();
@@ -60,10 +82,88 @@ public class CompositeAiToolExecutor implements IAiToolExecutor {
     if (request == null || request.name() == null) {
       return "{\"error\":\"Missing tool name.\"}";
     }
-    IAiToolExecutor target = routes.get(request.name().trim());
+    String toolName = request.name().trim();
+    IAiToolExecutor target = routes.get(toolName);
     if (target == null) {
       return "{\"error\":\"Unsupported tool: " + request.name().replace("\"", "'") + "\"}";
     }
-    return target.execute(request);
+    if (!MEMOIZABLE_READ_ONLY_TOOLS.contains(toolName)) {
+      return target.execute(request);
+    }
+    String memoKey = toolName + "\n" + canonicalizeArgs(request.arguments());
+    String cached = turnMemo.get(memoKey);
+    if (cached != null) {
+      return cached;
+    }
+    String result = target.execute(request);
+    if (isMemoizableSuccess(result)) {
+      turnMemo.putIfAbsent(memoKey, result);
+    }
+    return result;
+  }
+
+  String canonicalizeArgs(String rawArgs) {
+    if (rawArgs == null || rawArgs.isBlank()) {
+      return "{}";
+    }
+    try {
+      JsonNode node = mapper.readTree(rawArgs);
+      return mapper.writeValueAsString(sortJsonNode(node));
+    } catch (Exception ignored) {
+      return rawArgs.trim();
+    }
+  }
+
+  private JsonNode sortJsonNode(JsonNode node) {
+    if (node == null || !node.isContainerNode()) {
+      return node;
+    }
+    if (node.isObject()) {
+      TreeMap<String, JsonNode> sorted = new TreeMap<>();
+      node.fields().forEachRemaining(e -> sorted.put(e.getKey(), sortJsonNode(e.getValue())));
+      ObjectNode result = mapper.createObjectNode();
+      sorted.forEach(result::set);
+      return result;
+    }
+    if (node.isArray()) {
+      ArrayNode result = mapper.createArrayNode();
+      for (JsonNode child : node) {
+        result.add(sortJsonNode(child));
+      }
+      return result;
+    }
+    return node;
+  }
+
+  private boolean isMemoizableSuccess(String resultJson) {
+    if (resultJson == null || resultJson.isBlank()) {
+      return false;
+    }
+    try {
+      JsonNode root = mapper.readTree(resultJson);
+      if (root == null || !root.isObject()) {
+        return false;
+      }
+      if (root.has("error")) {
+        return false;
+      }
+      if (root.has("success") && !root.get("success").asBoolean(false)) {
+        return false;
+      }
+      if (root.has("status")) {
+        String status = root.get("status").asText("");
+        if ("INVALID_TOOL_REQUEST".equals(status)
+            || "CONNECTION_FAILED".equals(status)
+            || "NO_METADATA_PROVIDER".equals(status)
+            || "CONNECTION_NOT_FOUND".equals(status)
+            || "TABLE_NOT_FOUND".equals(status)
+            || "UNSUPPORTED".equals(status)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (Exception ignored) {
+      return false;
+    }
   }
 }

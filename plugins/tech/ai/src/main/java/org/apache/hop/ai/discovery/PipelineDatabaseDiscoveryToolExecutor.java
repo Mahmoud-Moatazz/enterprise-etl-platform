@@ -106,6 +106,13 @@ public class PipelineDatabaseDiscoveryToolExecutor implements IAiToolExecutor {
   }
 
   public PipelineDatabaseDiscoveryToolExecutor(
+      IHopMetadataProvider metadataProvider,
+      IVariables variables,
+      DatabaseMetadataCache metadataCache) {
+    this(new DatabaseConnectionDiscoveryService(metadataProvider, variables, metadataCache));
+  }
+
+  public PipelineDatabaseDiscoveryToolExecutor(
       DatabaseConnectionDiscoveryService discoveryService) {
     this.discoveryService = Objects.requireNonNull(discoveryService, "discoveryService");
   }

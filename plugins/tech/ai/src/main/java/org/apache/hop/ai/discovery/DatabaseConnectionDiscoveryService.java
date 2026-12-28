@@ -19,6 +19,9 @@ package org.apache.hop.ai.discovery;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.JDBCType;
@@ -29,11 +32,13 @@ import java.sql.SQLTimeoutException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import org.apache.hop.ai.engine.AiTextUtil;
 import org.apache.hop.core.Const;
@@ -95,18 +100,43 @@ public class DatabaseConnectionDiscoveryService {
   private final IHopMetadataProvider metadataProvider;
   private final IVariables variables;
   private final SessionOpener sessionOpener;
+  private final DatabaseMetadataCache metadataCache;
   private final ObjectMapper mapper = HopJson.newMapper();
 
   public DatabaseConnectionDiscoveryService(
       IHopMetadataProvider metadataProvider, IVariables variables) {
-    this(metadataProvider, variables, DatabaseConnectionDiscoveryService::openHopSession);
+    this(
+        metadataProvider,
+        variables,
+        DatabaseConnectionDiscoveryService::openHopSession,
+        new DatabaseMetadataCache());
+  }
+
+  public DatabaseConnectionDiscoveryService(
+      IHopMetadataProvider metadataProvider,
+      IVariables variables,
+      DatabaseMetadataCache metadataCache) {
+    this(
+        metadataProvider,
+        variables,
+        DatabaseConnectionDiscoveryService::openHopSession,
+        metadataCache);
   }
 
   public DatabaseConnectionDiscoveryService(
       IHopMetadataProvider metadataProvider, IVariables variables, SessionOpener sessionOpener) {
+    this(metadataProvider, variables, sessionOpener, new DatabaseMetadataCache());
+  }
+
+  public DatabaseConnectionDiscoveryService(
+      IHopMetadataProvider metadataProvider,
+      IVariables variables,
+      SessionOpener sessionOpener,
+      DatabaseMetadataCache metadataCache) {
     this.metadataProvider = metadataProvider;
     this.variables = variables != null ? variables : new Variables();
     this.sessionOpener = Objects.requireNonNull(sessionOpener, "sessionOpener");
+    this.metadataCache = metadataCache != null ? metadataCache : new DatabaseMetadataCache();
   }
 
   /** Lists credential-free metadata for all existing Hop database connections. */
@@ -180,13 +210,49 @@ public class DatabaseConnectionDiscoveryService {
       String schemaFilter,
       String tablePattern,
       int maxTables) {
+    return inspectConnection(
+        connectionName,
+        includeSchemas,
+        includeTables,
+        schemaFilter,
+        tablePattern,
+        maxTables,
+        false);
+  }
+
+  public DatabaseDiscoveryResult inspectConnection(
+      String connectionName,
+      boolean includeSchemas,
+      boolean includeTables,
+      String schemaFilter,
+      String tablePattern,
+      int maxTables,
+      boolean bypassCache) {
     ConnectionLookup lookup = resolveConnection(connectionName);
     if (!lookup.found()) {
       return lookup.errorResult();
     }
     DatabaseMeta meta = lookup.meta();
-    List<String> limitations = new ArrayList<>();
     int limit = clampLimit(maxTables, DEFAULT_MAX_TABLES, MAX_ALLOWED_TABLES);
+    DatabaseMetadataCache.CacheKey cacheKey =
+        buildConnectionCacheKey(
+            meta, includeSchemas, includeTables, schemaFilter, tablePattern, limit);
+    return metadataCache.getOrCompute(
+        cacheKey,
+        bypassCache,
+        () ->
+            inspectConnectionUncached(
+                meta, includeSchemas, includeTables, schemaFilter, tablePattern, limit));
+  }
+
+  private DatabaseDiscoveryResult inspectConnectionUncached(
+      DatabaseMeta meta,
+      boolean includeSchemas,
+      boolean includeTables,
+      String schemaFilter,
+      String tablePattern,
+      int limit) {
+    List<String> limitations = new ArrayList<>();
 
     try (MetadataSession session = sessionOpener.open(meta, variables)) {
       DatabaseMetaData dbmd = session.getDatabaseMetaData();
@@ -269,6 +335,11 @@ public class DatabaseConnectionDiscoveryService {
    */
   public DatabaseDiscoveryResult inspectTable(
       String connectionName, String rawTableName, String explicitSchema) {
+    return inspectTable(connectionName, rawTableName, explicitSchema, false);
+  }
+
+  public DatabaseDiscoveryResult inspectTable(
+      String connectionName, String rawTableName, String explicitSchema, boolean bypassCache) {
     ConnectionLookup lookup = resolveConnection(connectionName);
     if (!lookup.found()) {
       return lookup.errorResult();
@@ -285,6 +356,13 @@ public class DatabaseConnectionDiscoveryService {
           .build();
     }
 
+    DatabaseMetadataCache.CacheKey cacheKey = buildTableCacheKey(meta, target);
+    return metadataCache.getOrCompute(
+        cacheKey, bypassCache, () -> inspectTableUncached(meta, target));
+  }
+
+  private DatabaseDiscoveryResult inspectTableUncached(
+      DatabaseMeta meta, ParsedTableTarget target) {
     List<String> limitations = new ArrayList<>();
     try (MetadataSession session = sessionOpener.open(meta, variables)) {
       DatabaseMetaData dbmd = session.getDatabaseMetaData();
@@ -426,11 +504,20 @@ public class DatabaseConnectionDiscoveryService {
    * opening JDBC connections or exposing credentials.
    */
   public String toConnectionNamesSummaryJson() {
-    DatabaseDiscoveryResult listed = listConnections();
+    return toConnectionNamesSummaryJson(listConnections());
+  }
+
+  /**
+   * Formats a previously loaded {@link DatabaseDiscoveryResult} into the compact JSON summary
+   * without re-querying Hop metadata or opening JDBC connections.
+   */
+  public String toConnectionNamesSummaryJson(DatabaseDiscoveryResult listed) {
     Map<String, Object> root = new LinkedHashMap<>();
-    root.put("count", listed.getConnections().size());
+    List<DatabaseConnectionInfo> connections =
+        listed == null || listed.getConnections() == null ? List.of() : listed.getConnections();
+    root.put("count", connections.size());
     List<Map<String, Object>> items = new ArrayList<>();
-    for (DatabaseConnectionInfo info : listed.getConnections()) {
+    for (DatabaseConnectionInfo info : connections) {
       Map<String, Object> entry = new LinkedHashMap<>();
       entry.put("name", info.getName());
       entry.put("databaseType", info.getDatabaseType());
@@ -1118,6 +1205,150 @@ public class DatabaseConnectionDiscoveryService {
       return defaultVal;
     }
     return Math.min(requested, maxVal);
+  }
+
+  DatabaseMetadataCache.CacheKey buildConnectionCacheKey(
+      DatabaseMeta meta,
+      boolean includeSchemas,
+      boolean includeTables,
+      String schemaFilter,
+      String tablePattern,
+      int clampedLimit) {
+    String normalizedArgs =
+        "schemas="
+            + includeSchemas
+            + "|tables="
+            + includeTables
+            + "|schema="
+            + trimToEmpty(stripQuotes(schemaFilter)).toLowerCase(Locale.ROOT)
+            + "|pattern="
+            + trimToEmpty(stripQuotes(tablePattern)).toLowerCase(Locale.ROOT)
+            + "|max="
+            + clampedLimit;
+    return new DatabaseMetadataCache.CacheKey(
+        metadataCache.getSessionScope(),
+        providerDescription(),
+        Const.NVL(meta.getName(), "").trim().toLowerCase(Locale.ROOT),
+        computeConnectionFingerprint(meta, variables),
+        "INSPECT_CONNECTION",
+        normalizedArgs);
+  }
+
+  DatabaseMetadataCache.CacheKey buildTableCacheKey(DatabaseMeta meta, ParsedTableTarget target) {
+    String normalizedArgs =
+        "cat="
+            + trimToEmpty(target.catalogName()).toLowerCase(Locale.ROOT)
+            + "|schema="
+            + trimToEmpty(target.schemaName()).toLowerCase(Locale.ROOT)
+            + "|table="
+            + trimToEmpty(target.tableName()).toLowerCase(Locale.ROOT);
+    return new DatabaseMetadataCache.CacheKey(
+        metadataCache.getSessionScope(),
+        providerDescription(),
+        Const.NVL(meta.getName(), "").trim().toLowerCase(Locale.ROOT),
+        computeConnectionFingerprint(meta, variables),
+        "INSPECT_TABLE",
+        normalizedArgs);
+  }
+
+  private String providerDescription() {
+    if (metadataProvider == null) {
+      return "";
+    }
+    try {
+      return Const.NVL(metadataProvider.getDescription(), "").trim();
+    } catch (Exception ignored) {
+      return "";
+    }
+  }
+
+  /**
+   * Computes an opaque SHA-256 hex digest over the effective resolved configuration used when
+   * opening a JDBC session. Never returns or logs the canonical input string.
+   */
+  static String computeConnectionFingerprint(DatabaseMeta meta, IVariables variables) {
+    StringBuilder canonical = new StringBuilder(256);
+    appendField(canonical, "pluginId", meta.getPluginId());
+    appendField(canonical, "accessType", meta.getAccessTypeDesc());
+    appendField(canonical, "hostname", safeResolveWith(variables, meta.getHostname()));
+    appendField(canonical, "port", safeResolveWith(variables, meta.getPort()));
+    appendField(canonical, "databaseName", safeResolveWith(variables, meta.getDatabaseName()));
+    appendField(
+        canonical, "preferredSchema", safeResolveWith(variables, meta.getPreferredSchemaName()));
+    // DatabaseMeta.getURL(variables) returns manualUrl unresolved; resolve it explicitly here.
+    appendField(canonical, "manualUrl", safeResolveWith(variables, meta.getManualUrl()));
+    appendField(canonical, "url", safeUrl(meta, variables));
+    appendField(canonical, "username", safeResolveWith(variables, meta.getUsername()));
+    // Include resolved password inside the one-way hash input only so credential rotation
+    // invalidates cached visibility without storing plaintext credentials in keys or logs.
+    appendField(canonical, "password", safeResolveWith(variables, meta.getPassword()));
+
+    String[] tableTypes = meta.getTableTypes();
+    if (tableTypes != null) {
+      List<String> sortedTypes = new ArrayList<>(tableTypes.length);
+      for (String type : tableTypes) {
+        sortedTypes.add(trimToEmpty(type));
+      }
+      sortedTypes.sort(String.CASE_INSENSITIVE_ORDER);
+      appendField(canonical, "tableTypes", String.join(",", sortedTypes));
+    }
+
+    Map<String, String> extraOptions = null;
+    try {
+      extraOptions = meta.getExtraOptions();
+    } catch (Exception ignored) {
+      // Some mocks/drivers may throw when extra options are unavailable.
+    }
+    if (extraOptions != null && !extraOptions.isEmpty()) {
+      TreeMap<String, String> sortedOptions = new TreeMap<>();
+      for (Map.Entry<String, String> entry : extraOptions.entrySet()) {
+        String key = Const.NVL(entry.getKey(), "");
+        String resolvedValue = safeResolveWith(variables, entry.getValue());
+        sortedOptions.put(key, resolvedValue);
+      }
+      for (Map.Entry<String, String> entry : sortedOptions.entrySet()) {
+        appendField(canonical, "opt:" + entry.getKey(), entry.getValue());
+      }
+    }
+
+    return sha256Hex(canonical.toString());
+  }
+
+  private static void appendField(StringBuilder target, String name, String value) {
+    String safe = Const.NVL(value, "");
+    target.append(name).append('=').append(safe.length()).append(':').append(safe).append('\n');
+  }
+
+  private static String safeUrl(DatabaseMeta meta, IVariables variables) {
+    try {
+      return Const.NVL(meta.getURL(variables), "");
+    } catch (Exception ignored) {
+      return "";
+    }
+  }
+
+  private static String safeResolveWith(IVariables variables, String value) {
+    if (Utils.isEmpty(value)) {
+      return "";
+    }
+    if (variables == null) {
+      return value.trim();
+    }
+    try {
+      return Const.NVL(variables.resolve(value), "").trim();
+    } catch (Exception ignored) {
+      return "";
+    }
+  }
+
+  private static String sha256Hex(String input) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+      return HexFormat.of().formatHex(hash);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+    }
   }
 
   private static MetadataSession openHopSession(DatabaseMeta databaseMeta, IVariables variables)
