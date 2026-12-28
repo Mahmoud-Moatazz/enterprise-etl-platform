@@ -68,12 +68,40 @@ ENV CATALINA_OPTS='${HOP_OPTIONS} \
   -DHOP_GUI_ZOOM_FACTOR="${HOP_GUI_ZOOM_FACTOR}"'
 
 # Create Hop user
-RUN groupadd -r hop -g ${HOP_GID} \
-    && useradd -d /home/hop -u ${HOP_UID} -m -s /bin/bash -g hop hop \
-    && rm -rf webapps/* \
-    && mkdir "${CATALINA_HOME}"/webapps/ROOT \
-    && mkdir -p "${HOP_AUDIT_FOLDER}" \
-    && chown hop:hop "${HOP_AUDIT_FOLDER}"
+RUN set -eux; \
+    if id ubuntu >/dev/null 2>&1; then \
+        ubuntu_uid="$(id -u ubuntu)"; \
+        ubuntu_gid="$(id -g ubuntu)"; \
+        if [ "${HOP_UID}" != "${ubuntu_uid}" ] || [ "${HOP_GID}" != "${ubuntu_gid}" ]; then \
+            echo "ERROR: Base image contains ubuntu with UID=${ubuntu_uid}, GID=${ubuntu_gid}, but HOP_UID=${HOP_UID}, HOP_GID=${HOP_GID}."; \
+            echo "Use HOP_UID=${ubuntu_uid} and HOP_GID=${ubuntu_gid} for this base image."; \
+            exit 1; \
+        fi; \
+        groupmod -n hop ubuntu; \
+        usermod -l hop -d /home/hop -m ubuntu; \
+    elif id hop >/dev/null 2>&1; then \
+        if [ "$(id -u hop)" != "${HOP_UID}" ] || [ "$(id -g hop)" != "${HOP_GID}" ]; then \
+            echo "ERROR: Existing hop user does not match requested UID/GID."; \
+            exit 1; \
+        fi; \
+    else \
+        if getent passwd "${HOP_UID}" >/dev/null 2>&1; then \
+            echo "ERROR: Requested HOP_UID=${HOP_UID} is already in use."; \
+            exit 1; \
+        fi; \
+        if getent group "${HOP_GID}" >/dev/null 2>&1; then \
+            echo "ERROR: Requested HOP_GID=${HOP_GID} is already in use."; \
+            exit 1; \
+        fi; \
+        groupadd -r -g "${HOP_GID}" hop; \
+        useradd -d /home/hop -u "${HOP_UID}" -m -s /bin/bash -g hop hop; \
+    fi; \
+    test "$(id -u hop)" = "${HOP_UID}"; \
+    test "$(id -g hop)" = "${HOP_GID}"; \
+    rm -rf webapps/*; \
+    mkdir "${CATALINA_HOME}"/webapps/ROOT; \
+    mkdir -p "${HOP_AUDIT_FOLDER}"; \
+    chown hop:hop "${HOP_AUDIT_FOLDER}"
 
 # Copy resources
 # lib/core includes Beam SDKs when the Beam marketplace plugin is installed into the client
